@@ -1,24 +1,25 @@
 name: Windows to Linux acceptance
 
 on:
-  workflow_run:
-    workflows: ['Verify']
-    types: [completed]
-    branches: [main]
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Published release to retest. Omit to test the caller's Windows artifact.
+        type: string
+        required: false
   workflow_dispatch:
     inputs:
       release_tag:
         description: Published release to test
+        type: string
         default: v0.3.2
         required: true
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   acceptance:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
     name: Windows executable against ${{ matrix.ubuntu }}
     runs-on: windows-2025
     timeout-minutes: 25
@@ -27,20 +28,18 @@ jobs:
       matrix:
         ubuntu: ['Ubuntu-22.04', 'Ubuntu-24.04']
     env:
-      RELEASE_TAG: ${{ inputs.release_tag || 'v0.3.2' }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
       WSL_DISTRO: ${{ matrix.ubuntu }}
-      PACKAGE_SOURCE: ${{ github.event_name == 'workflow_run' && 'verified workflow artifact' || 'published release' }}
+      PACKAGE_SOURCE: ${{ inputs.release_tag && 'published release' || 'verified workflow artifact' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Download the published Windows package
-        if: github.event_name != 'workflow_run'
+        if: inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,13 +48,11 @@ jobs:
           gh release download $env:RELEASE_TAG --pattern 'sshx-Windows-amd64.zip*' --dir .acceptance-download
           if ($LASTEXITCODE -ne 0) { throw 'Release download failed' }
       - name: Download the Windows package from the verified build
-        if: github.event_name == 'workflow_run'
+        if: inputs.release_tag == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: package-Windows
           path: .acceptance-download
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
       - name: Verify and extract the exact package under test
         shell: pwsh
         run: |

@@ -102,9 +102,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows-linux-acceptance:
+    name: Windows package acceptance
+    needs: verify
+    uses: ./.github/workflows/windows-linux.yml
+
   release:
     name: Publish versioned download
-    needs: verify
+    needs: [verify, windows-linux-acceptance]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

@@ -2,7 +2,7 @@
 
 主要使用场景是 Windows 本地运行 `sshx.exe`，通过浏览器操作 Linux SSH 服务器。
 
-工作流 [Windows to Linux acceptance](https://github.com/doux93/sshd/actions/workflows/windows-linux.yml) 手动运行时下载指定 Release；自动运行时使用 Verify 工作流成功后生成的同一份 Windows ZIP。两种模式都核对 SHA-256 和 VERSION，再启动包内原生 Windows 可执行文件，不在验收机上重新编译。结果记录包来源和 SHA-256，开发包不冒充已发布版本。
+[Verify](https://github.com/doux93/sshd/actions/workflows/verify.yml) 在构建完成后调用 Windows 验收，用同一次运行的 `package-Windows` 分别连接 Ubuntu 22.04 和 24.04。两项都通过后，正式版本才进入发布步骤，发布使用同一次构建的 ZIP。也可以手动运行 [Windows to Linux acceptance](https://github.com/doux93/sshd/actions/workflows/windows-linux.yml)，下载指定 Release 复验。两条路径都会校验 SHA-256 和 VERSION，直接运行包内的 `sshx.exe`，并在结果中记录包来源和哈希。
 
 2026-11-17 的 [v0.3.2 正式包验收](https://github.com/doux93/sshd/actions/runs/43997156861)中，两个 Ubuntu 版本分别通过全部 10 个阶段。
 
@@ -42,4 +42,15 @@ v0.3.1 的 Ubuntu 22.04 / tmux 3.2a 回放修复仍保留；历史证据见 [0.3
 
 在 Actions 中选择上述工作流，点击 Run workflow，填写已发布标签（默认 `v0.3.2`）。脚本仅允许在临时 GitHub Windows runner 中执行，避免修改个人 WSL 环境。它会创建临时 Linux 用户并启动隔离 SSH 服务。
 
-你实际使用的服务器还需要验证：常用登录方式、真实文件权限、代理/跳板、网络断开方式及日常任务。这个工作流不会自动连接这些环境。
+## Windows 10/11 桌面候选包验收
+
+在平时使用的 Windows 电脑上解压候选 ZIP，用 `Get-FileHash .\sshx-Windows-amd64.zip -Algorithm SHA256` 核对配套的 `.sha256`。从包内运行 `.\sshx.exe --version`，记录版本、提交、Windows 版本和浏览器。用专用测试主机和独立的 `--data` 文件检查下列场景。
+
+| 场景 | 通过条件 |
+|---|---|
+| 日常输入 | 用常用浏览器和中文输入法编辑主机名称，在终端输入、选词和粘贴中文。确认显示及远端回显完整，每次回车只提交一次。 |
+| 睡眠与网络切换 | 开启 tmux 保活，在远端测试终端记录 `echo $$` 并启动持续任务。让 Windows 睡眠后唤醒，再通过日常网络或 VPN 重新接入。确认 shell PID 一致、任务仍有输出。 |
+| 凭据与重启 | 用日常采用的密码、私钥或 ssh-agent 连接。关闭并重新启动 `sshx.exe`，使用同一测试数据库重新打开工作台，确认保存的凭据及主机指纹仍可用，用旧启动令牌请求受保护 API 时返回 401。 |
+| SFTP | 上传一个带中文和空格文件名的测试文件并下载，比对原件和下载件的 SHA-256。覆盖已有测试文件时中断传输，检查旧文件内容完整，再重试并核对新文件。 |
+
+记录每项的通过、失败或未测。失败时附版本、操作步骤和实际结果。长期运行另记起止时间、断线次数及恢复结果。
