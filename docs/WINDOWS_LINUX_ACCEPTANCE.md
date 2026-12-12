@@ -2,7 +2,9 @@
 
 主要使用场景是 Windows 本地运行 `sshx.exe`，通过浏览器操作 Linux SSH 服务器。
 
-[Verify](https://github.com/doux93/sshd/actions/workflows/verify.yml) 在构建完成后调用 Windows 验收，用同一次运行的 `package-Windows` 分别连接 Ubuntu 22.04 和 24.04。两项都通过后，正式版本才进入发布步骤，发布使用同一次构建的 ZIP。也可以手动运行 [Windows to Linux acceptance](https://github.com/doux93/sshd/actions/workflows/windows-linux.yml)，下载指定 Release 复验。两条路径都会校验 SHA-256 和 VERSION，直接运行包内的 `sshx.exe`，并在结果中记录包来源和哈希。
+[Verify](https://github.com/doux93/sshd/actions/workflows/verify.yml) 在构建完成后调用 Windows 验收，用同一次运行的 `package-Windows` 分别连接 Ubuntu 22.04 和 24.04。两项都通过后，正式版本与编号测试版才进入发布步骤，发布使用同一次构建的 ZIP。也可以手动运行 [Windows to Linux acceptance](https://github.com/doux93/sshd/actions/workflows/windows-linux.yml)，下载指定 Release 复验。两条路径都会校验 SHA-256 和 VERSION，直接运行包内的 `sshx.exe`，并在结果中记录包来源和哈希。
+
+从 `v0.3.3-beta.1` 起，候选包和按标签复验都会额外检查两跳连接与跳板机删除保护、浏览器编辑与保存冲突、TCP 断开后自动恢复 tmux 标签，共 13 项。旧版保留当时支持的检查。
 
 2026-11-17 的 [v0.3.2 正式包验收](https://github.com/doux93/sshd/actions/runs/43997156861)中，两个 Ubuntu 版本分别通过全部 10 个阶段。
 
@@ -40,7 +42,7 @@ v0.3.1 的 Ubuntu 22.04 / tmux 3.2a 回放修复仍保留；历史证据见 [0.3
 
 ## 复现
 
-在 Actions 中选择上述工作流，点击 Run workflow，填写已发布标签（默认 `v0.3.2`）。脚本仅允许在临时 GitHub Windows runner 中执行，避免修改个人 WSL 环境。它会创建临时 Linux 用户并启动隔离 SSH 服务。
+在 Actions 中选择上述工作流，点击 Run workflow，填写已发布标签，例如 `v0.3.3-beta.1`（默认 `v0.3.2`）。脚本仅允许在临时 GitHub Windows runner 中执行，避免修改个人 WSL 环境。它会创建临时 Linux 用户并启动隔离 SSH 服务。
 
 ## Windows 10/11 桌面候选包验收
 
@@ -48,6 +50,7 @@ v0.3.1 的 Ubuntu 22.04 / tmux 3.2a 回放修复仍保留；历史证据见 [0.3
 
 | 场景 | 通过条件 |
 |---|---|
+| 托盘 | 关闭工作台网页后单击托盘图标重开，重复启动同一配置能重开工作台，确认退出后图标消失，重新启动可正常连接。 |
 | 日常输入 | 用常用浏览器和中文输入法编辑主机名称，在终端输入、选词和粘贴中文。确认显示及远端回显完整，每次回车只提交一次。 |
 | 睡眠与网络切换 | 开启 tmux 保活，在远端测试终端记录 `echo $$` 并启动持续任务。让 Windows 睡眠后唤醒，再通过日常网络或 VPN 重新接入。确认 shell PID 一致、任务仍有输出。 |
 | 凭据与重启 | 用日常采用的密码、私钥或 ssh-agent 连接。关闭并重新启动 `sshx.exe`，使用同一测试数据库重新打开工作台，确认保存的凭据及主机指纹仍可用，用旧启动令牌请求受保护 API 时返回 401。 |

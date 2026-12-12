@@ -210,8 +210,10 @@ printf '%s' "$port"
     const node = await json('/nodes', { method: 'POST', data: { kind: 'connection', name: 'Linux 验收主机', config, password } }, 201);
     assert.equal(node.config.hasPassword, true);
     assert.equal(JSON.stringify(node).includes(password), false);
-    // Old published packages must remain independently retestable.
-    const dailyFeatures = !process.env.RELEASE_TAG;
+    // Re-test published betas with the same checks as the candidate package.
+    // Releases through v0.3.2 predate the tray, editor and automatic recovery.
+    const [major, minor, patch] = packageVersion.split('-')[0].split('.').map(Number);
+    const dailyFeatures = !process.env.RELEASE_TAG || major > 0 || minor > 3 || (minor === 3 && patch >= 3);
     if (dailyFeatures) {
       // The isolated sshd is both the gateway and the endpoint on its own loopback.
       const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
