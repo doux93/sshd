@@ -8,9 +8,20 @@ import (
 	"io"
 	"os"
 	"path"
+	"sync"
+
+	"sshx/internal/session"
 )
 
 func (s *sftpClient) WriteAtomic(ctx context.Context, p string, src io.Reader) (n int64, err error) {
+	return s.writeAtomic(ctx, p, src, nil)
+}
+
+// Only one commit may be in progress for a given destination in this
+// process. Independent remote writers are still subject to SFTP races.
+var committing sync.Map
+
+func (s *sftpClient) writeAtomic(ctx context.Context, p string, src io.Reader, check func(string) error) (n int64, err error) {
 	dst, err := s.resolveMutationPath(p)
 	if err != nil {
 		return 0, err
@@ -52,6 +63,19 @@ func (s *sftpClient) WriteAtomic(ctx context.Context, p string, src io.Reader) (
 	}
 	if err = s.client.Chmod(tmp, mode); err != nil {
 		return n, err
+	}
+	key := [2]string{s.target, dst}
+	if _, loaded := committing.LoadOrStore(key, true); loaded {
+		return n, session.ErrTextConflict
+	}
+	defer committing.Delete(key)
+	if check != nil {
+		if err = check(dst); err != nil {
+			return n, err
+		}
+		if err = ctx.Err(); err != nil {
+			return n, err
+		}
 	}
 	if _, ok := s.client.HasExtension("posix-rename@openssh.com"); ok {
 		err = s.client.PosixRename(tmp, dst)

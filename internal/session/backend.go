@@ -8,6 +8,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"io"
 )
 
@@ -83,4 +84,26 @@ type FileClient interface {
 // interrupted upload or unsupported replacement the previous file is preserved.
 type AtomicFileClient interface {
 	WriteAtomic(ctx context.Context, path string, src io.Reader) (int64, error)
+}
+
+const MaxTextBytes = 512 << 10
+
+var (
+	ErrTextConflict = errors.New("远端文件已变化或正在保存，未覆盖。请先复制需要保留的修改，再重新加载")
+	ErrNotText      = errors.New("仅支持 512 KiB 以内的 UTF-8 普通文本文件，不支持链接、二进制或混合换行")
+)
+
+type TextFile struct {
+	Content  string `json:"content"`
+	Revision string `json:"revision"`
+}
+
+type TextSave struct {
+	Revision string `json:"revision"`
+	Backup   string `json:"backup,omitempty"`
+}
+
+type TextFileClient interface {
+	ReadText(path string) (TextFile, error)
+	SaveText(ctx context.Context, path, revision, content string, backup bool) (TextSave, error)
 }

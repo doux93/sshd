@@ -62,6 +62,12 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	node.Config.HasPassword = req.Password != nil && *req.Password != ""
 	node.Config.HasPassphrase = req.Passphrase != nil && *req.Passphrase != ""
+	if node.Config.JumpNodeID != "" {
+		if _, err := store.Route(node, s.store.GetNode); err != nil {
+			writeError(w, 400, err)
+			return
+		}
+	}
 	if err := s.store.CreateNode(node); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -105,6 +111,12 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		existing.Config.HasPassphrase = *req.Passphrase != ""
 	}
 
+	if existing.Config.JumpNodeID != "" {
+		if _, err := store.Route(existing, s.store.GetNode); err != nil {
+			writeError(w, 400, err)
+			return
+		}
+	}
 	if err := s.store.UpdateNode(existing); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -168,7 +180,7 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	ids, err := s.store.DeleteSubtree(id)
 	if err != nil {
-		if errors.Is(err, store.ErrRecoveryExists) {
+		if errors.Is(err, store.ErrRecoveryExists) || errors.Is(err, store.ErrJumpInUse) {
 			writeError(w, 409, err)
 		} else {
 			writeError(w, http.StatusNotFound, err)
@@ -185,6 +197,7 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 // connectNodeRequest opens a session on a stored node. Accepts carries
 // host-key fingerprints the user confirmed in the TOFU dialog.
 type connectNodeRequest struct {
+	PreviousID       string            `json:"previousId,omitempty"`
 	Cols             int               `json:"cols"`
 	Rows             int               `json:"rows"`
 	Accepts          map[string]string `json:"accepts,omitempty"`
@@ -257,27 +270,24 @@ func (s *Server) handleImportSSHConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if len(hosts) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"imported": 0, "warnings": []string{}})
+	s.nodeMu.Lock()
+	defer s.nodeMu.Unlock()
+	existing, err := s.store.ListNodes()
+	if err != nil {
+		writeError(w, 500, err)
 		return
 	}
-
-	folder := &store.Node{Kind: "folder", Name: "ssh_config 导入"}
-	if err := s.store.CreateNode(folder); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	nodes, warnings := sshconfig.BuildNodes(hosts, folder.ID)
+	folder := &store.Node{ID: store.NewNodeID(), Kind: "folder", Name: "ssh_config 导入"}
+	nodes, warnings := sshconfig.PlanImport(hosts, existing, folder.ID)
 	if warnings == nil {
 		warnings = []string{}
 	}
-	imported := 0
-	for _, n := range nodes {
-		if err := s.store.CreateNode(n); err != nil {
-			warnings = append(warnings, n.Name+": "+err.Error())
-			continue
+	preview := r.URL.Query().Get("preview") == "1"
+	if !preview && len(nodes) > 0 {
+		if err := s.store.CreateNodes(append([]*store.Node{folder}, nodes...)); err != nil {
+			writeError(w, 500, err)
+			return
 		}
-		imported++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"imported": imported, "warnings": warnings})
+	writeJSON(w, 200, map[string]any{"imported": len(nodes), "skipped": len(hosts) - len(nodes), "warnings": warnings})
 }

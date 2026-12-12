@@ -18,10 +18,14 @@ function parentOf(p: string): string {
 
 export function FilePanel({
   sessionId,
+  onEdit,
+  saved,
   onTransfers,
   onClose,
 }: {
   sessionId: string;
+  onEdit?(path: string): void;
+  saved?: number;
   onTransfers?(): void;
   onClose?(): void;
 }) {
@@ -104,6 +108,12 @@ export function FilePanel({
   useEffect(() => {
     if (completed) void load(path);
   }, [completed]);
+
+  const lastSave = useRef(saved);
+  useEffect(() => {
+    if (lastSave.current !== saved) void load(currentPath.current);
+    lastSave.current = saved;
+  }, [saved, load]);
 
   // Follow the terminal's cwd when enabled.
   useEffect(() => {
@@ -399,6 +409,19 @@ export function FilePanel({
                   </td>
                   <td>
                     <span className="file-row-actions">
+                      {onEdit && !entry.isDir && !entry.isLink && (
+                        <button
+                          className="icon-button text-xs"
+                          title="编辑文本"
+                          aria-label={`编辑 ${entry.name}`}
+                          disabled={loading}
+                          onClick={() =>
+                            onEdit(`${path.replace(/\/+$/, "")}/${entry.name}`)
+                          }
+                        >
+                          Aa
+                        </button>
+                      )}
                       <button
                         className="icon-button"
                         aria-label={`重命名 ${entry.name}`}

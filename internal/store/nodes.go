@@ -61,6 +61,37 @@ type Node struct {
 	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
+var ErrJumpInUse = errors.New("跳板机仍被其他连接使用，请先修改这些连接的跳板设置")
+
+// Route returns the target first, followed by its jump hosts. A draft target
+// can override a stored node with the same ID.
+func Route(node *Node, lookup func(string) (*Node, error)) ([]*Node, error) {
+	const maxNodes = 5
+	var route []*Node
+	seen := map[string]bool{}
+	for {
+		if node.Kind != "connection" {
+			return nil, fmt.Errorf("%q 不是连接节点", node.Name)
+		}
+		if seen[node.ID] {
+			return nil, fmt.Errorf("跳板路径存在循环，重复节点 %q", node.Name)
+		}
+		if len(route) >= maxNodes {
+			return nil, fmt.Errorf("跳板路径过长（含目标最多 %d 台）", maxNodes)
+		}
+		route = append(route, node)
+		seen[node.ID] = true
+		if node.Config.JumpNodeID == "" {
+			return route, nil
+		}
+		jump, err := lookup(node.Config.JumpNodeID)
+		if err != nil {
+			return nil, fmt.Errorf("%q 的跳板机不可用: %w", node.Name, err)
+		}
+		node = jump
+	}
+}
+
 var ErrNodeNotFound = errors.New("node not found")
 
 // NewNodeID mints a node id. Exposed so batch operations (imports) can
@@ -72,6 +103,26 @@ func NewNodeID() string {
 }
 
 func (s *Store) CreateNode(n *Node) error {
+	return createNode(s.db, n)
+}
+
+func (s *Store) CreateNodes(nodes []*Node) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, n := range nodes {
+		if err := createNode(tx, n); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func createNode(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, n *Node) error {
 	if n.Kind != "folder" && n.Kind != "connection" {
 		return fmt.Errorf("invalid node kind %q", n.Kind)
 	}
@@ -84,7 +135,7 @@ func (s *Store) CreateNode(n *Node) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(
+	_, err = db.Exec(
 		`INSERT INTO nodes (id, parent_id, kind, name, sort_order, config, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		n.ID, n.ParentID, n.Kind, n.Name, n.SortOrder, string(cfg),
@@ -142,13 +193,26 @@ func (s *Store) ListNodes() ([]*Node, error) {
 // DeleteSubtree removes a node and all descendants, returning every deleted
 // node id so the caller can purge vault entries.
 func (s *Store) DeleteSubtree(id string) ([]string, error) {
-	rows, err := s.db.Query(`
-		WITH RECURSIVE subtree(id) AS (
-			SELECT id FROM nodes WHERE id = ?
-			UNION ALL
-			SELECT n.id FROM nodes n JOIN subtree st ON n.parent_id = st.id
-		)
-		SELECT id FROM subtree`, id)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	const subtree = `WITH RECURSIVE subtree(id) AS (
+  SELECT id FROM nodes WHERE id = ?
+  UNION
+  SELECT n.id FROM nodes n JOIN subtree st ON n.parent_id = st.id
+ ) `
+	var dependent sql.NullString
+	err = tx.QueryRow(subtree+`SELECT group_concat(name, '、') FROM nodes
+   WHERE kind='connection' AND id NOT IN subtree AND json_extract(config,'$.jumpNodeId') IN subtree`, id).Scan(&dependent)
+	if err != nil {
+		return nil, err
+	}
+	if dependent.Valid {
+		return nil, fmt.Errorf("%w：%s", ErrJumpInUse, dependent.String)
+	}
+	rows, err := tx.Query(subtree+"SELECT id FROM subtree", id)
 	if err != nil {
 		return nil, err
 	}
@@ -169,11 +233,6 @@ func (s *Store) DeleteSubtree(id string) ([]string, error) {
 		return nil, ErrNodeNotFound
 	}
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
 	for _, nid := range ids {
 		var count int
 		if err := tx.QueryRow(`SELECT count(*) FROM terminal_recovery WHERE node_id=?`, nid).Scan(&count); err != nil {

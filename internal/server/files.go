@@ -33,6 +33,10 @@ func (s *Server) resolveFiles(r *http.Request) (session.FileClient, error) {
 // writeFileError maps SFTP failures onto sensible HTTP statuses.
 func writeFileError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, session.ErrTextConflict):
+		writeError(w, 409, err)
+	case errors.Is(err, session.ErrNotText):
+		writeError(w, 422, err)
 	case errors.Is(err, session.ErrNoFileSupport):
 		writeError(w, http.StatusNotImplemented, err)
 	case strings.Contains(err.Error(), "not found"),
@@ -206,4 +210,52 @@ func (s *Server) decodeFileOp(w http.ResponseWriter, r *http.Request) (session.F
 		return nil, fileOpRequest{}, false
 	}
 	return files, req, true
+}
+
+func (s *Server) handleText(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	files, err := s.resolveFiles(r)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	editor, ok := files.(session.TextFileClient)
+	if !ok {
+		writeFileError(w, session.ErrNoFileSupport)
+		return
+	}
+	p := r.URL.Query().Get("path")
+	if p == "" {
+		writeError(w, 400, errors.New("path is required"))
+		return
+	}
+	if r.Method == http.MethodGet {
+		file, err := editor.ReadText(p)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		writeJSON(w, 200, file)
+		return
+	}
+	expected := r.Header.Get("If-Match")
+	if len(expected) != 66 || expected[0] != '"' || expected[65] != '"' {
+		writeError(w, 428, errors.New("需要原始文件版本，请重新加载"))
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, session.MaxTextBytes+1))
+	if err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	if len(data) > session.MaxTextBytes {
+		writeError(w, 413, session.ErrNotText)
+		return
+	}
+	result, err := editor.SaveText(r.Context(), p, expected[1:65], string(data), r.URL.Query().Get("backup") == "1")
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
 }
