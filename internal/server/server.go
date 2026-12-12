@@ -286,6 +286,8 @@ func (s *Server) Handler() http.Handler {
 
 		// SFTP (session selected via ?session=<id>)
 		r.Get("/files/list", s.handleFileList)
+		r.Get("/files/text", s.handleText)
+		r.Put("/files/text", s.handleText)
 		r.Get("/files/download", s.handleFileDownload)
 		r.Post("/files/upload", s.handleFileUpload)
 		r.Post("/files/mkdir", s.handleFileMkdir)

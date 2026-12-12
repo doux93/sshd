@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -209,5 +210,42 @@ func TestMigrationUpgradesExistingDatabase(t *testing.T) {
 		 VALUES (1, x'', x'', x'', 1, 1, 1, 1, 1)`,
 	); err != nil {
 		t.Fatalf("auth_config not usable after upgrade: %v", err)
+	}
+}
+
+func TestJumpRouteAndSubtreeGuard(t *testing.T) {
+	s := openTestStore(t)
+	folder := &Node{ID: "folder", Kind: "folder"}
+	jump := &Node{ID: "jump", Kind: "connection", ParentID: folder.ID}
+	app := &Node{ID: "app", Name: "App", Kind: "connection", Config: ConnConfig{JumpNodeID: jump.ID}}
+	if err := s.CreateNodes([]*Node{folder, jump, app}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{folder.ID, jump.ID} {
+		if _, err := s.DeleteSubtree(id); !errors.Is(err, ErrJumpInUse) {
+			t.Fatalf("dependency not protected: %v", err)
+		}
+	}
+	if route, err := Route(app, s.GetNode); err != nil || len(route) != 2 {
+		t.Fatal(route, err)
+	}
+	for _, id := range []string{folder.ID, app.ID, "missing"} {
+		jump.Config.JumpNodeID = id
+		if _, err := Route(jump, s.GetNode); err == nil {
+			t.Fatalf("accepted invalid jump %q", id)
+		}
+	}
+	app.ParentID = folder.ID
+	if err := s.UpdateNode(app); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.DeleteSubtree(folder.ID); err != nil || len(ids) != 3 {
+		t.Fatal(ids, err)
+	}
+	if err := s.CreateNodes([]*Node{folder, folder}); err == nil {
+		t.Fatal("expected duplicate ID")
+	}
+	if _, err := s.GetNode(folder.ID); !errors.Is(err, ErrNodeNotFound) {
+		t.Fatal("partial import")
 	}
 }

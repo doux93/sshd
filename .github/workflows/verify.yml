@@ -102,9 +102,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows-linux-acceptance:
+    name: Windows package acceptance
+    needs: verify
+    uses: ./.github/workflows/windows-linux.yml
+
   release:
     name: Publish versioned download
-    needs: verify
+    needs: [verify, windows-linux-acceptance]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -121,7 +126,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(cat VERSION)
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          release_flags=()
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$ ]]; then
+            release_flags=(--prerelease --latest=false)
+          elif [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Development build: kept as workflow artifacts."
             exit 0
           fi
@@ -129,4 +137,6 @@ jobs:
             echo "Version already published; immutable release preserved."
             exit 0
           fi
-          gh release create "v$version" release-dist/* --target "$GITHUB_SHA" --title "sshx $version" --notes-file docs/RELEASE_NOTES.md
+          (cd release-dist && sha256sum -c sshx-{Windows,Linux}-amd64.zip.sha256)
+          gh release create "v$version" release-dist/* --target "$GITHUB_SHA" \
+            --title "sshx $version" --notes-file docs/RELEASE_NOTES.md "${release_flags[@]}"

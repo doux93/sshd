@@ -152,7 +152,11 @@ export function NodeDialog() {
         if (current !== generation.current) return;
         setHostKeyPrompt(null);
         setResult(
-          `认证成功 · ${r.target} · ${r.elapsedMs} ms。测试连接已关闭，未创建会话或保存配置。`,
+          `认证成功 · ${r.target} · ${r.elapsedMs} ms。测试连接已关闭，未创建会话或保存配置。` +
+            (r.hops && r.hops.length > 1
+              ? "\n" +
+                r.hops.map((h) => `${h.name} (${h.elapsedMs} ms)`).join(" → ")
+              : ""),
         );
       } catch (e) {
         if (current !== generation.current) return;

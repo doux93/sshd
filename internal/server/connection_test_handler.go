@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sshx/internal/store"
 	"strings"
 	"time"
+
+	"sshx/internal/store"
 )
 
 func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
@@ -39,11 +40,11 @@ func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	start := time.Now()
-	client, err := s.connect.DialDraft(ctx, node, req.Password, req.Passphrase, req.Accepts)
+	client, hops, err := s.connect.DialDraft(ctx, node, req.Password, req.Passphrase, req.Accepts)
 	if err != nil {
 		writeDialError(w, err)
 		return
 	}
 	defer client.Close()
-	writeJSON(w, 200, map[string]any{"ok": true, "target": client.Target(), "elapsedMs": time.Since(start).Milliseconds()})
+	writeJSON(w, 200, map[string]any{"ok": true, "hops": hops, "target": client.Target(), "elapsedMs": time.Since(start).Milliseconds()})
 }

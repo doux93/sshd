@@ -185,6 +185,7 @@ export interface CreateSessionRequest {
 export class ApiError extends Error {
   status: number;
   hostKey?: HostKeyInfo;
+  code?: string;
   hint?: string;
   constructor(status: number, message: string, hostKey?: HostKeyInfo) {
     super(message);
@@ -207,11 +208,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     let hostKey: HostKeyInfo | undefined;
+    let code: string | undefined;
     let hint: string | undefined;
     try {
       const body = await res.json();
       if (body.error) message = body.error;
       if (body.hostKey) hostKey = body.hostKey;
+      if (typeof body.code === "string") code = body.code;
       if (typeof body.hint === "string") hint = body.hint;
     } catch {
       /* non-JSON error body */
@@ -234,6 +237,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       window.location.assign(`/login?next=${next}`);
     }
     const error = new ApiError(res.status, message, hostKey);
+    error.code = code;
     error.hint = hint;
     throw error;
   }
@@ -244,10 +248,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   // sessions
   listRecovery: () => request<RecoveryInfo[]>("/api/recovery"),
-  resumeRecovery: (id: string, accepts: Record<string, string>) =>
+  resumeRecovery: (
+    id: string,
+    accepts: Record<string, string>,
+    automatic?: { previousId: string; signal: AbortSignal },
+  ) =>
     request<SessionInfo>(`/api/recovery/${id}/resume`, {
       method: "POST",
-      body: JSON.stringify({ accepts }),
+      body: JSON.stringify({ accepts, previousId: automatic?.previousId }),
+      signal: automatic?.signal,
     }),
   terminateRecovery: (id: string, accepts: Record<string, string>) =>
     request<void>(`/api/recovery/${id}/terminate`, {
@@ -294,10 +303,12 @@ export const api = {
   testConnection: (
     req: NodeRequest & { nodeId?: string; accepts?: Record<string, string> },
   ) =>
-    request<{ ok: boolean; target: string; elapsedMs: number }>(
-      "/api/connections/test",
-      { method: "POST", body: JSON.stringify(req) },
-    ),
+    request<{
+      ok: boolean;
+      target: string;
+      elapsedMs: number;
+      hops?: { name: string; elapsedMs: number }[];
+    }>("/api/connections/test", { method: "POST", body: JSON.stringify(req) }),
   listAlerts: (before = 0, nodeId = "") =>
     request<AlertRecord[]>(
       `/api/alerts?before=${before}&nodeId=${encodeURIComponent(nodeId)}`,
@@ -311,11 +322,14 @@ export const api = {
       `/api/metrics/${nodeId}${limit ? `?limit=${limit}` : ""}`,
     ),
 
-  importSshConfig: () =>
-    request<{ imported: number; warnings: string[] }>("/api/import/sshconfig", {
-      method: "POST",
-      body: "{}",
-    }),
+  importSshConfig: (preview = false) =>
+    request<{ imported: number; skipped: number; warnings: string[] }>(
+      `/api/import/sshconfig${preview ? "?preview=1" : ""}`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
 
   /** Auth lifecycle (remote mode only). */
   authStatus: () =>
@@ -355,6 +369,29 @@ export const api = {
     }),
 
   // SFTP
+  readText: (sessionId: string, path: string) =>
+    request<{ content: string; revision: string }>(
+      `/api/files/text?session=${sessionId}&path=${encodeURIComponent(path)}`,
+      { cache: "no-store" },
+    ),
+  saveText: (
+    sessionId: string,
+    path: string,
+    revision: string,
+    content: string,
+    backup: boolean,
+  ) =>
+    request<{ revision: string; backup?: string }>(
+      `/api/files/text?session=${sessionId}&path=${encodeURIComponent(path)}&backup=${backup ? 1 : 0}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "If-Match": `"${revision}"`,
+        },
+        body: content,
+      },
+    ),
   listFiles: (sessionId: string, path: string) =>
     request<{ path: string; entries: FileEntry[] }>(
       `/api/files/list?session=${sessionId}&path=${encodeURIComponent(path)}`,

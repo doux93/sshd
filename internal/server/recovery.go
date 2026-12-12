@@ -24,24 +24,18 @@ func (s *Server) recoveryRoute(node *store.Node) (string, error) {
 		Port                        int
 	}
 	var route []endpoint
-	for depth := 0; node != nil; depth++ {
-		if depth >= 5 {
-			return "", errors.New("跳板链过深或包含循环")
-		}
+	nodes, err := store.Route(node, s.store.GetNode)
+	if err != nil {
+		return "", err
+	}
+	for _, node := range nodes {
 		c := node.Config
 		port := c.Port
 		if port == 0 {
 			port = 22
 		}
 		route = append(route, endpoint{node.ID, c.Host, c.User, c.Proxy, c.JumpNodeID, port})
-		if c.JumpNodeID == "" {
-			break
-		}
-		var err error
-		node, err = s.store.GetNode(c.JumpNodeID)
-		if err != nil {
-			return "", err
-		}
+
 	}
 	data, _ := json.Marshal(route)
 	sum := sha256.Sum256(data)
@@ -187,6 +181,20 @@ func (s *Server) handleResumeRecovery(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, 409, err)
 		return
+	}
+	// Manual disconnect removes the old session. Refuse a delayed automatic
+	// request from another browser tab in that case.
+	if req.PreviousID != "" {
+		prev, ok := s.sessions.Get(session.ID(req.PreviousID))
+		if !ok {
+			writeError(w, 409, errors.New("原连接已被主动移除"))
+			return
+		}
+		info := prev.Info()
+		if info.RecoveryID != rec.ID || info.State != session.StateClosed {
+			writeError(w, 409, errors.New("原连接不适用于自动恢复"))
+			return
+		}
 	}
 	s.openPersistent(w, r, node, rec, req)
 }

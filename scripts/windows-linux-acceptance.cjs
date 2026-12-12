@@ -210,6 +210,23 @@ printf '%s' "$port"
     const node = await json('/nodes', { method: 'POST', data: { kind: 'connection', name: 'Linux 验收主机', config, password } }, 201);
     assert.equal(node.config.hasPassword, true);
     assert.equal(JSON.stringify(node).includes(password), false);
+    // Re-test published betas with the same checks as the candidate package.
+    // Releases through v0.3.2 predate the tray, editor and automatic recovery.
+    const [major, minor, patch] = packageVersion.split('-')[0].split('.').map(Number);
+    const dailyFeatures = !process.env.RELEASE_TAG || major > 0 || minor > 3 || (minor === 3 && patch >= 3);
+    if (dailyFeatures) {
+      // The isolated sshd is both the gateway and the endpoint on its own loopback.
+      const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
+      const challenge = await json('/connections/test', { method: 'POST', data: draft }, 409);
+      assert.equal(challenge.hostKey.fingerprint, prompt.fingerprint);
+      const route = await json('/connections/test', { method: 'POST', data: { ...draft, accepts: { [challenge.hostKey.host]: challenge.hostKey.fingerprint } } });
+      assert.deepEqual(route.hops.map(h => h.name), [node.name, draft.name]);
+      assert.ok(route.hops.every(h => h.elapsedMs >= 0));
+      const child = await json('/nodes', { method: 'POST', data: { ...draft, kind: 'connection' } }, 201);
+      await ok('/nodes/' + node.id, { method: 'DELETE' }, 409);
+      await ok('/nodes/' + child.id, { method: 'DELETE' });
+      check('Two-hop SSH timings, separate host confirmation and jump deletion guard');
+    }
     let session = await json('/nodes/' + node.id + '/connect', { method: 'POST', data: {} }, 201);
     assert.ok(session.recoveryId);
     terminal = await attach(session.id);
@@ -274,6 +291,37 @@ printf '%s' "$port"
     assert.equal(createHash('sha256').update(Buffer.from(await downloaded.arrayBuffer())).digest('hex'), digest);
     check('2 MiB SFTP browser upload, Linux-side hash, download and rename with Chinese/spaced filenames', { bytes: payload.length, sha256: digest });
 
+    if (dailyFeatures) {
+      const name = '测试 配置.txt';
+      const textPath = '/home/' + user + '/' + name;
+      await page.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('first\r\n') });
+      await page.getByRole('button', { name: '收起上传队列' }).click();
+      await page.getByRole('button', { name: '编辑 ' + name, exact: true }).click();
+      const editor = page.getByRole('dialog', { name: /编辑远端文件/ });
+      const input = editor.getByLabel('文件内容');
+      await expect(input).toHaveValue('first\n');
+      await editor.getByLabel('保存前在同目录备份').check();
+      await input.fill('第二版\n');
+      await input.press('Control+s');
+      await expect(editor.getByRole('status')).toContainText('已保存');
+      const backup = (await editor.getByRole('status').innerText()).split('备份到 ')[1];
+      assert.ok(backup.startsWith(textPath + '.sshx-'));
+      assert.equal(await (await api('/files/download' + query(backup))).text(), 'first\r\n');
+      assert.equal(await (await api('/files/download' + query(textPath))).text(), '第二版\r\n');
+      await ok('/files/upload' + query(textPath), { method: 'POST', body: 'external' }, 200);
+      await input.fill('unsaved');
+      await input.press('Control+s');
+      await expect(editor.getByRole('alert')).toContainText('未覆盖');
+      await expect(input).toHaveValue('unsaved');
+      assert.equal(await (await api('/files/download' + query(textPath))).text(), 'external');
+      page.once('dialog', dialog => dialog.accept());
+      await editor.getByRole('button', { name: '关闭', exact: true }).click();
+      await page.getByRole('button', { name: '会话库', exact: true }).click();
+      await page.getByLabel('断线后自动恢复保活终端').check();
+      await page.getByRole('button', { name: '收起会话库' }).click();
+      check('Browser UTF-8 edit, CRLF, remote backup, conflict and unsaved draft retention');
+    }
+
     const keyNode = await json('/nodes', { method: 'POST', data: { kind: 'connection', name: 'Windows 私钥路径', config: { ...config, authType: 'key', keyPath, persistentTerminal: false } } }, 201);
     const keySession = await json('/nodes/' + keyNode.id + '/connect', { method: 'POST', data: {} }, 201);
     const keyTerminal = await attach(keySession.id);
@@ -285,7 +333,19 @@ printf '%s' "$port"
 
     for (const socket of proxySockets) socket.destroy();
     await until(async () => (await json('/sessions')).find(s => s.id === session.id)?.state === 'closed', 'Broken SSH connection not detected');
-    session = await json('/recovery/' + session.recoveryId + '/resume', { method: 'POST', data: {} }, 201);
+    if (dailyFeatures) {
+      const previous = session;
+      await until(async () => {
+        const next = (await json('/sessions')).find(s => s.recoveryId === previous.recoveryId && s.state === 'active' && s.id !== previous.id);
+        if (!next) return false;
+        session = next;
+        return true;
+      }, 'Automatic tmux recovery did not reconnect', 45000);
+      await expect(page.getByRole('tab', { name: node.name, exact: true })).toHaveAttribute('aria-selected', 'true');
+      check('Automatic tmux resume replaces the disconnected browser tab');
+    } else {
+      session = await json('/recovery/' + session.recoveryId + '/resume', { method: 'POST', data: {} }, 201);
+    }
     terminal = await attach(session.id);
     assert.deepEqual(await measure(terminal, 'NETWORK'), original);
     check('Actual SSH TCP interruption and resume preserve shell PID, background job PID, environment and directory');

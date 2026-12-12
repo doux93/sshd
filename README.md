@@ -14,6 +14,8 @@
 
 ## 工作台怎么用
 
+[v0.3.3-beta.1 测试版](https://github.com/doux93/sshd/releases/tag/v0.3.3-beta.1) 的 Windows 本地模式默认启用托盘，右键可重新打开或退出，`--tray=false` 可关闭托盘。新增逐跳连接诊断、导入预览去重、跳板机删除保护、可选的 tmux 断线自动恢复和 SFTP 文本编辑。操作方法与限制见[快速开始](docs/QUICKSTART.md)。
+
 需要跨工作台重启保留任务时，在主机高级设置开启“终端保活与恢复（tmux）”。远端需预装 tmux，默认关闭；恢复、断开保留、结束和忘记记录的区别见 [终端恢复指南](docs/TERMINAL_RECOVERY.md)。
 
 - 标签上的 × 只关闭当前视图。打开“会话库”可找回后台会话；“结束会话”是单独确认的操作。
@@ -49,9 +51,9 @@ Windows 可使用 `go build -o sshx.exe ./cmd/sshx`。`-race` 需要受支持的
 
 ## 浏览器验收与下载
 
-固定下载见 [Releases](https://github.com/doux93/sshd/releases/latest)：`sshx-Windows-amd64.zip` 和 `sshx-Linux-amd64.zip`，每份附 SHA-256 校验文件。Windows 解压后双击 `sshx.exe`，会尝试打开默认浏览器；使用期间保留控制台窗口。
+稳定版下载见 [Releases](https://github.com/doux93/sshd/releases/latest)：`sshx-Windows-amd64.zip` 和 `sshx-Linux-amd64.zip`，每份附 SHA-256 校验文件。Windows 解压后双击 `sshx.exe`，会尝试打开默认浏览器；如未启用托盘，使用期间请保留控制台窗口。
 
-[GitHub Actions](https://github.com/doux93/sshd/actions/workflows/verify.yml) 在 Linux 和 Windows 上完成测试、构建及桌面/手机尺寸 Chromium 验收后才发布。开发版只保留 14 天的 Actions 附件，不覆盖已有正式版本。手机模拟不代表真机或推送已验收，详细结果见 [验证记录](docs/VALIDATION.md)。
+[GitHub Actions](https://github.com/doux93/sshd/actions/workflows/verify.yml) 在 Linux 和 Windows 上完成测试、构建及桌面/手机尺寸 Chromium 验收后才发布。编号测试版在两套 Ubuntu 验收通过后以 GitHub Pre-release 发布，稳定版下载入口不变。开发版仅保留 14 天的 Actions 附件。手机模拟不代表真机或推送已验收，详细结果见 [验证记录](docs/VALIDATION.md)。
 
 本地复现浏览器验收（Node.js 24）：
 

@@ -52,11 +52,23 @@ export function ConnectionTree() {
   }
   async function importConfig() {
     try {
+      const plan = await api.importSshConfig(true);
+      const summary = [
+        `预计新增 ${plan.imported} 个连接，跳过 ${plan.skipped} 个重复或无效配置。`,
+        ...plan.warnings,
+      ].join("\n");
+      if (!plan.imported) {
+        window.alert(
+          plan.skipped
+            ? summary
+            : "服务运行机器的 ~/.ssh/config 中没有可导入的主机",
+        );
+        return;
+      }
+      if (!window.confirm(summary + "\n是否继续导入？")) return;
       const res = await api.importSshConfig();
       await st.refreshNodes();
       if (res.warnings.length) st.setError(res.warnings.join("\n"));
-      else if (!res.imported)
-        st.setError("服务运行机器的 ~/.ssh/config 中没有可导入的主机");
     } catch (e) {
       st.setError(String(e));
     }
