@@ -9,6 +9,7 @@ import { TransferPanel } from "./sftp/TransferPanel";
 import { uploadQueue, useTransfers, isPending } from "./sftp/transfers";
 import { protectPendingUploads, confirmUploadLogout } from "./sftp/leaveGuard";
 import { MonitorBar } from "./monitor/MonitorBar";
+import { TextEditor, type EditingFile } from "./sftp/TextEditor";
 import { FilePanel } from "./sftp/FilePanel";
 import { ConnectDialog } from "./ConnectDialog";
 import { ConnectionTree } from "./tree/ConnectionTree";
@@ -20,6 +21,7 @@ import { MobileLayout } from "./mobile/MobileLayout";
 import { useIsMobile } from "./mobile/useIsMobile";
 import { Icon } from "./components/Icon";
 import { ResizeHandle } from "./components/ResizeHandle";
+import { useAutoResume } from "./workspace/useAutoResume";
 import { SessionShelf } from "./workspace/SessionShelf";
 import { AlertsPanel } from "./workspace/AlertsPanel";
 import {
@@ -29,8 +31,38 @@ import {
 } from "./workspace/preferences";
 
 export default function App() {
+  // Keep the draft mounted across terminal disconnects and layout changes.
+  const [editor, setEditor] = useState<EditingFile | null>(null);
+  const [saved, setSaved] = useState(0);
+  return (
+    <>
+      <Workbench onEdit={setEditor} saved={saved} />
+      {editor && (
+        <TextEditor
+          file={editor}
+          onClose={() => setEditor(null)}
+          onSaved={() => setSaved((n) => n + 1)}
+        />
+      )}
+    </>
+  );
+}
+
+function Workbench({
+  onEdit,
+  saved,
+}: {
+  onEdit(file: EditingFile): void;
+  saved: number;
+}) {
   const st = useAppStore(),
     mobile = useIsMobile();
+  const [autoResume, setAutoResume] = useState(
+    () => readPreference<unknown>("autoResume", false) === true,
+  );
+  const recovery = useAutoResume(
+    !mobile && getMode() === "local" && autoResume,
+  );
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [side, setSide] = useState(() =>
     boundedNumber(readPreference("layout.side", 256), 256, 200, 360),
@@ -253,6 +285,14 @@ export default function App() {
                 ? "正在重新连接工作台…"
                 : "工作台连接中…"}
           </span>
+          {recovery.pending > 0 && (
+            <button
+              className="toolbar-button text-amber-300"
+              onClick={recovery.cancel}
+            >
+              正在恢复 {recovery.pending} 个终端 · 取消
+            </button>
+          )}
           <span className="ml-auto text-xs text-slate-500 hidden xl:inline">
             {getMode() === "remote" ? "远程工作台" : "本地工作台"}
           </span>
@@ -376,6 +416,15 @@ export default function App() {
                       style={{ height: files, maxHeight: "55%" }}
                     >
                       <FilePanel
+                        onEdit={(path) =>
+                          onEdit({
+                            sessionId: active.id,
+                            target: active.target,
+                            recoveryId: active.recoveryId,
+                            path,
+                          })
+                        }
+                        saved={saved}
                         key={active.id}
                         sessionId={active.id}
                         onTransfers={() => setPanel("transfers")}
@@ -466,7 +515,18 @@ export default function App() {
             </>
           )}
           {panel === "sessions" && (
-            <SessionShelf onClose={() => setPanel(null)} />
+            <SessionShelf
+              onClose={() => setPanel(null)}
+              autoResume={autoResume}
+              onAutoResume={
+                getMode() === "local"
+                  ? (value) => {
+                      setAutoResume(value);
+                      writePreference("autoResume", value);
+                    }
+                  : undefined
+              }
+            />
           )}
           {panel === "alerts" && (
             <div className="workspace-panel absolute inset-y-0 right-0 z-20 w-80 max-w-full shadow-2xl">

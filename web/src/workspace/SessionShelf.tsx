@@ -4,7 +4,15 @@ import { api } from "../api/client";
 import { useAppStore } from "../store";
 import { RecoveryList } from "./RecoveryList";
 import { Icon } from "../components/Icon";
-export function SessionShelf({ onClose }: { onClose: () => void }) {
+export function SessionShelf({
+  onClose,
+  autoResume,
+  onAutoResume,
+}: {
+  onClose: () => void;
+  autoResume?: boolean;
+  onAutoResume?(checked: boolean): void;
+}) {
   const {
     sessions,
     recoveries,
@@ -52,6 +60,20 @@ export function SessionShelf({ onClose }: { onClose: () => void }) {
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-3 space-y-2">
+        {onAutoResume && (
+          <label className="block rounded-lg border border-slate-700 p-3 text-sm">
+            <input
+              type="checkbox"
+              className="mr-2"
+              checked={autoResume}
+              onChange={(e) => onAutoResume(e.target.checked)}
+            />
+            断线后自动恢复保活终端
+            <span className="mt-1 block text-xs text-slate-400">
+              仅当前工作台已打开的 tmux 标签。最多尝试 3 次，主动断开后不恢复。
+            </span>
+          </label>
+        )}
         {recoveries.length > 0 && <RecoveryList onOpen={onClose} />}
         {recoveries.length > 0 && (
           <h3 className="border-t border-slate-700 pt-4 text-sm font-semibold">

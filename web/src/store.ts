@@ -63,6 +63,7 @@ interface AppState {
   recent: Record<string, number>;
   focusedNodeId: string | null;
   alerts: AlertRecord[];
+  replaceRecoveredView(previous: string, result: SessionInfo): void;
   closeView(id: string): void;
   toggleFavorite(id: string): void;
   focusNode(id: string | null): void;
@@ -107,6 +108,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       : [...get().favorites, id];
     writePreference("favorites", favorites);
     set({ favorites });
+  },
+  replaceRecoveredView: (previous, result) => {
+    const { openIds, activeId, sessions } = get();
+    if (!openIds.includes(previous)) return;
+    const ids = [
+      ...new Set(openIds.map((id) => (id === previous ? result.id : id))),
+    ];
+    const active = activeId === previous ? result.id : activeId;
+    sessionRefresh++;
+    saveViews(ids, active);
+    set({
+      openIds: ids,
+      activeId: active,
+      sessions: sessions.some((s) => s.id === result.id)
+        ? sessions
+        : [...sessions, result],
+    });
   },
   closeView: (id) => {
     const next = closeView(get().openIds, get().activeId, id);

@@ -52,6 +52,7 @@ func main() {
 	tlsKey := flag.String("tls-key", "", "remote mode: TLS key (PEM)")
 	secureCookies := flag.Bool("secure-cookies", true, "remote mode: require HTTPS cookies (disable only for loopback HTTP testing)")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	tray := flag.Bool("tray", runtime.GOOS == "windows", "Windows local mode: show tray icon when opening the workbench")
 	openBrowser := flag.Bool("open-browser", runtime.GOOS == "windows", "local mode: open the workbench in your default browser")
 	flag.Parse()
 	if *showVersion {
@@ -93,6 +94,10 @@ func main() {
 			os.Exit(1)
 		}
 		dbPath = p
+	}
+	useTray := *tray && *openBrowser && !*printToken && *mode == "local"
+	if useTray && reopenTray(dbPath, listenAddr) {
+		return
 	}
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -253,15 +258,31 @@ func main() {
 		}
 	}()
 
-	if *openBrowser && launcherURL != "" {
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	open := func() {
 		if err := launchBrowser(launcherURL); err != nil {
 			log.Warn("Could not open browser; open the printed workbench URL", "err", err)
 		}
 	}
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(stop)
-	<-stop
+	var quit <-chan struct{}
+	if useTray {
+		done, cleanup, err := startTray(dbPath, listenAddr, open)
+		if err != nil {
+			log.Warn("Tray unavailable, keeping console open", "err", err)
+		} else {
+			quit = done
+			defer cleanup()
+		}
+	}
+	if *openBrowser && launcherURL != "" {
+		open()
+	}
+	select {
+	case <-stop:
+	case <-quit:
+	}
 	log.Info("shutting down")
 	monMgr.StopAll()
 	sessions.CloseAll()

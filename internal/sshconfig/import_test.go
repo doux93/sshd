@@ -94,3 +94,24 @@ func TestParseUnresolvableJump(t *testing.T) {
 		t.Fatal("unresolvable jump must be dropped")
 	}
 }
+
+func TestPlanImport(t *testing.T) {
+	hosts := []ImportedHost{{Alias: "app", Host: "app", ProxyJump: "gw"}, {Alias: "gw", Host: "gw"}}
+	existing, notes := PlanImport(hosts, nil, "first")
+	if len(existing) != 2 || len(notes) != 0 {
+		t.Fatal(existing, notes)
+	}
+	existing[0].Config.PersistentTerminal = true
+	if add, _ := PlanImport(hosts, existing, "next"); len(add) != 0 {
+		t.Fatal("duplicated existing hosts")
+	}
+	hosts[0].User = "other"
+	add, _ := PlanImport(hosts, existing, "next")
+	if len(add) != 1 || add[0].Config.JumpNodeID != existing[0].ID {
+		t.Fatal("did not reuse jump")
+	}
+	hosts[1].ProxyJump = "unknown"
+	if add, notes := PlanImport(hosts, nil, ""); len(add) != 0 || len(notes) == 0 {
+		t.Fatal("unexpected direct route")
+	}
+}

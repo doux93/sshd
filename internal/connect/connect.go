@@ -48,55 +48,17 @@ func NewService(st *store.Store, v vault.Vault) *Service {
 	return &Service{store: st, vault: v}
 }
 
-// maxJumpDepth bounds ProxyJump chains (and breaks reference cycles).
-const maxJumpDepth = 5
-
-// DialNode connects to a stored connection node, following its jump chain.
-// accepts maps "host:port" → fingerprint the user has just confirmed.
+// DialNode uses the same route and credential resolution as a draft test.
 func (s *Service) DialNode(ctx context.Context, nodeID string, accepts map[string]string) (*sshclient.Client, *store.Node, error) {
 	node, err := s.store.GetNode(nodeID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if node.Kind != "connection" {
-		return nil, nil, fmt.Errorf("node %q is not a connection", node.Name)
-	}
-	client, err := s.dialNodeChain(ctx, node, accepts, 0)
+	client, _, err := s.DialDraft(ctx, node, nil, nil, accepts)
 	if err != nil {
 		return nil, nil, err
 	}
 	return client, node, nil
-}
-
-func (s *Service) dialNodeChain(ctx context.Context, node *store.Node, accepts map[string]string, depth int) (*sshclient.Client, error) {
-	if depth >= maxJumpDepth {
-		return nil, fmt.Errorf("jump chain too deep (max %d); check for cycles", maxJumpDepth)
-	}
-	cfg, err := s.resolveConfig(node, accepts)
-	if err != nil {
-		return nil, err
-	}
-
-	if node.Config.JumpNodeID == "" {
-		return sshclient.Dial(ctx, cfg)
-	}
-
-	jumpNode, err := s.store.GetNode(node.Config.JumpNodeID)
-	if err != nil {
-		return nil, fmt.Errorf("jump host of %q: %w", node.Name, err)
-	}
-	via, err := s.dialNodeChain(ctx, jumpNode, accepts, depth+1)
-	if err != nil {
-		return nil, err
-	}
-	client, err := sshclient.DialThrough(ctx, via, cfg)
-	if err != nil {
-		via.Close()
-		return nil, err
-	}
-	// The jump client must outlive the target client; tie their lifetimes.
-	client.ChainCloser(via)
-	return client, nil
 }
 
 // QuickSpec is an ad-hoc connection (not saved as a node).

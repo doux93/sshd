@@ -61,6 +61,9 @@ func Parse(path string) ([]ImportedHost, error) {
 			}
 			portStr, _ := cfg.Get(alias, "Port")
 			h.Port, _ = strconv.Atoi(portStr)
+			if portStr == "" {
+				h.Port = 22
+			}
 			h.User, _ = cfg.Get(alias, "User")
 			h.KeyPath, _ = cfg.Get(alias, "IdentityFile")
 			if h.KeyPath != "" {
@@ -84,8 +87,7 @@ func expandHome(p string) string {
 
 // BuildNodes converts imported hosts into store nodes under parentID,
 // resolving ProxyJump references between the imported entries (by alias,
-// hostname, or user@host[:port] form). Unresolvable jumps are dropped with
-// a note in the returned warnings.
+// hostname, or user@host[:port] form). PlanImport skips unresolved routes.
 func BuildNodes(hosts []ImportedHost, parentID string) (nodes []*store.Node, warnings []string) {
 	byAlias := map[string]*store.Node{}
 	byHost := map[string]*store.Node{}
@@ -141,10 +143,72 @@ func BuildNodes(hosts []ImportedHost, parentID string) (nodes []*store.Node, war
 			jump = n
 		}
 		if jump == nil {
-			warnings = append(warnings, fmt.Sprintf("%s: 找不到 ProxyJump 目标 %q,已忽略跳板设置", h.Alias, hop))
+			warnings = append(warnings, fmt.Sprintf("%s: 找不到 ProxyJump 目标 %q,无法导入该连接", h.Alias, hop))
 			continue
 		}
 		nodes[i].Config.JumpNodeID = jump.ID
 	}
 	return nodes, warnings
+}
+
+// PlanImport reuses matching routes from the outside in, even when the
+// target appears before its jump host. Never overwrite local preferences.
+func PlanImport(hosts []ImportedHost, existing []*store.Node, parent string) ([]*store.Node, []string) {
+	type identity struct {
+		name, host, user, auth, key, jump, proxy string
+		port                                     int
+	}
+	key := func(n *store.Node) identity {
+		c := n.Config
+		if c.Port == 0 {
+			c.Port = 22
+		}
+		return identity{n.Name, c.Host, c.User, c.AuthType, c.KeyPath, c.JumpNodeID, c.Proxy, c.Port}
+	}
+	known := map[identity]string{}
+	for _, n := range existing {
+		if n.Kind == "connection" {
+			known[key(n)] = n.ID
+		}
+	}
+	nodes, warnings := BuildNodes(hosts, parent)
+	byID := map[string]*store.Node{}
+	for i, n := range nodes {
+		jump := hosts[i].ProxyJump
+		if jump != "" && !strings.EqualFold(jump, "none") && n.Config.JumpNodeID == "" {
+			continue
+		}
+		byID[n.ID] = n
+	}
+	lookup := func(id string) (*store.Node, error) {
+		if n := byID[id]; n != nil {
+			return n, nil
+		}
+		return nil, store.ErrNodeNotFound
+	}
+	var add []*store.Node
+	for _, n := range nodes {
+		if byID[n.ID] == nil {
+			continue
+		}
+		route, err := store.Route(n, lookup)
+		if err != nil {
+			warnings = append(warnings, n.Name+": "+err.Error())
+			continue
+		}
+		jump := ""
+		for i := len(route) - 1; i >= 0; i-- {
+			copyNode := *route[i]
+			copyNode.Config.JumpNodeID = jump
+			k := key(&copyNode)
+			if id, ok := known[k]; ok {
+				jump = id
+				continue
+			}
+			add = append(add, &copyNode)
+			known[k] = copyNode.ID
+			jump = copyNode.ID
+		}
+	}
+	return add, warnings
 }

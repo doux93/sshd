@@ -30,7 +30,7 @@ func (c *Client) OpenFiles() (session.FileClient, error) {
 			c.sftpErr = fmt.Errorf("ssh connection closed")
 			return
 		}
-		c.sftp = &sftpClient{client: client}
+		c.sftp = &sftpClient{client: client, target: c.Target()}
 	})
 	if c.sftpErr != nil {
 		return nil, c.sftpErr
@@ -43,6 +43,7 @@ var _ session.FileBackend = (*Client)(nil)
 // sftpClient adapts *sftp.Client to session.FileClient.
 type sftpClient struct {
 	client *sftp.Client
+	target string
 	mu     sync.Mutex
 	home   string // cached, resolved on first use
 }
