@@ -9,6 +9,7 @@ import { Icon } from "../components/Icon";
 
 import { Modal } from "../components/Modal";
 import { folderPaths, validSegment } from "./folders";
+import { useContextMenu } from "../ContextMenu";
 import { formatSize } from "./formatSize";
 
 // Keep paths in memory only. A recovered terminal can reuse its last directory.
@@ -42,6 +43,26 @@ export function FilePanel({
   onClose?(): void;
 }) {
   const jobs = useTransfers();
+  const menu = useContextMenu();
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [operation, setOperation] = useState("");
+  const [history, setHistory] = useState<{ list: string[]; index: number }>({
+    list: [],
+    index: -1,
+  });
+  const [editPath, setEditPath] = useState(false);
+  const crumbs = useRef<HTMLDivElement>(null);
+  const pathInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
+  }, [history, editPath]);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const target = useAppStore(
     (s) => s.sessions.find((x) => x.id === sessionId)?.target ?? sessionId,
   );
@@ -92,14 +113,34 @@ export function FilePanel({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(
-    async (target: string) => {
+    async (target: string, index?: number) => {
       const current = ++generation.current;
       setLoading(true);
       setLoadError("");
       try {
         const res = await api.listFiles(sessionId, target);
         if (current !== generation.current) return;
-        if (currentPath.current !== res.path) setFilter("");
+        if (currentPath.current !== res.path) {
+          setFilter("");
+          setChecked(new Set());
+        } else
+          setChecked(
+            (old) =>
+              new Set(
+                res.entries
+                  .filter(
+                    (row) => !row.isDir && !row.isLink && old.has(row.name),
+                  )
+                  .map((row) => row.name),
+              ),
+          );
+        setHistory((h) => {
+          if (index !== undefined && h.list[index] === res.path)
+            return { ...h, index };
+          if (h.list[h.index] === res.path) return h;
+          const list = [...h.list.slice(0, h.index + 1), res.path].slice(-50);
+          return { list, index: list.length - 1 };
+        });
         currentPath.current = res.path;
         setPath(res.path);
         setReady(true);
@@ -155,7 +196,7 @@ export function FilePanel({
     input.webkitdirectory = directory;
     input.click();
   }
-  const doUpload = (files: FileList | null, directory = false) => {
+  const doUpload = async (files: FileList | null, directory = false) => {
     if (!files?.length) return;
     if (loading || !ready) {
       setLoadError("请等待目录加载成功后再上传。");
@@ -173,21 +214,87 @@ export function FilePanel({
       }
       return;
     }
-    const existing = list.filter((f) => entries.some((e) => e.name === f.name));
-    if (
-      existing.length &&
-      !window.confirm(
-        `覆盖目标目录中 ${existing.length} 个同名文件？上传失败会保留原文件。`,
-      )
-    )
+    if (operation) {
+      setLoadError("请等待当前文件操作完成。");
       return;
+    }
+    const existing = list.filter((f) => entries.some((e) => e.name === f.name));
+    const revisions = new Map<string, string>();
     try {
-      uploadQueue.enqueue(sessionId, target, path, list, { recoveryId });
+      if (list.length + jobs.filter((j) => j.file).length > 100)
+        throw Error("上传队列最多保留 100 个文件。");
+      if (
+        new Set(list.map((f) => f.name)).size !== list.length ||
+        list.some((f) => !validSegment(f.name))
+      )
+        throw Error("存在重复或无效的文件名，请分批选择。");
+      if (existing.length) {
+        setOperation("正在核对远端文件…");
+        for (const f of existing) {
+          if (entries.some((e) => e.name === f.name && (e.isDir || e.isLink)))
+            throw Error(`${f.name} 是目录或链接，不能覆盖。`);
+          const { revision } = await api.uploadRevision(
+            sessionId,
+            `${path.replace(/\/+$/, "")}/${f.name}`,
+          );
+          if (!mounted.current) return;
+          if (!/^[a-f0-9]{64}$/.test(revision))
+            throw Error("远端文件校验失败，请刷新。");
+          revisions.set(f.name, revision);
+        }
+        if (currentPath.current !== path)
+          throw Error("目录已变化，请重新选择。");
+        if (
+          !window.confirm(
+            `覆盖 ${target} · ${path} 中 ${existing.length} 个同名文件？\n${existing
+              .slice(0, 6)
+              .map((f) => f.name)
+              .join(
+                "\n",
+              )}${existing.length > 6 ? "\n…" : ""}\n若校验后内容变化，将停止覆盖。`,
+          )
+        )
+          return;
+      }
+      uploadQueue.enqueue(sessionId, target, path, list, {
+        recoveryId,
+        revisions,
+      });
       onTransfers?.();
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setOperation("");
     }
   };
+  function full(name: string) {
+    return `${path.replace(/\/+$/, "")}/${name}`;
+  }
+  async function archive() {
+    if (operation || !checked.size) return;
+    setOperation("正在打包下载…");
+    try {
+      const blob = await api.downloadArchive(sessionId, path, [...checked]);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "sshx-files.zip";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setOperation("");
+    }
+  }
+  function copy(value: string) {
+    if (!navigator.clipboard) {
+      setError("当前浏览器不可访问剪贴板");
+      return;
+    }
+    navigator.clipboard
+      .writeText(value)
+      .catch(() => setError("无法访问剪贴板，请检查浏览器权限。"));
+  }
 
   const remove = async (entry: FileEntry) => {
     const target = `${path.replace(/\/+$/, "")}/${entry.name}`;
@@ -208,6 +315,10 @@ export function FilePanel({
   const rename = async (entry: FileEntry) => {
     const next = window.prompt("重命名为", entry.name);
     if (!next || next === entry.name) return;
+    if (!validSegment(next)) {
+      setLoadError("名称不能包含路径分隔符或特殊目录。");
+      return;
+    }
     const base = path.replace(/\/+$/, "");
     try {
       await api.renameFile(
@@ -224,6 +335,10 @@ export function FilePanel({
   const mkdir = async () => {
     const name = window.prompt("新建目录名称");
     if (!name?.trim()) return;
+    if (!validSegment(name.trim())) {
+      setLoadError("请输入单个目录名称。");
+      return;
+    }
     try {
       await api.mkdir(sessionId, `${path.replace(/\/+$/, "")}/${name.trim()}`);
       load(path);
@@ -274,6 +389,21 @@ export function FilePanel({
       </th>
     );
   }
+  const selectable = visible.filter(
+    (e) => !e.isDir && !e.isLink && e.mode.startsWith("-"),
+  );
+  const all =
+    selectable.length > 0 && selectable.every((e) => checked.has(e.name));
+  const parts = path.split("/").filter(Boolean);
+  function selectNames(names: string[], add: boolean) {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      for (const name of names)
+        if (add) next.add(name);
+        else next.delete(name);
+      return next;
+    });
+  }
   const folderError = folder
     ? !validSegment(folder.name)
       ? "请输入有效的目录名称"
@@ -319,7 +449,28 @@ export function FilePanel({
         doUpload(event.dataTransfer.files);
       }}
     >
+      {menu.node}
       <div className="file-toolbar">
+        {[-1, 1].map((step) => {
+          const dest = history.index + step;
+          const label = step < 0 ? "后退" : "前进";
+          return (
+            <button
+              key={step}
+              aria-label={label}
+              title={label}
+              disabled={loading || !history.list[dest]}
+              className="icon-button file-history"
+              onClick={() => load(history.list[dest], dest)}
+            >
+              <Icon
+                name="arrow"
+                size={15}
+                style={{ transform: step < 0 ? "rotate(180deg)" : "" }}
+              />
+            </button>
+          );
+        })}
         <button
           className="icon-button"
           aria-label="上级目录"
@@ -343,20 +494,74 @@ export function FilePanel({
           <Icon name="home" size={16} />
         </button>
         <form
-          className="min-w-0 flex-1"
+          className={`directory-form min-w-0 flex-1 ${editPath ? "editing" : ""}`}
           onSubmit={(event) => {
             event.preventDefault();
-            if (draftPath.trim()) void load(draftPath.trim());
+            if (draftPath.trim()) {
+              void load(draftPath.trim());
+              pathInput.current?.blur();
+            }
           }}
         >
           <input
             className="file-path"
+            ref={pathInput}
+            onFocus={() => setEditPath(true)}
+            onBlur={() => setEditPath(false)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setDraftPath(path);
+                e.currentTarget.blur();
+              }
+            }}
             aria-label="远端目录"
             value={draftPath}
             onChange={(event) => setDraftPath(event.target.value)}
             spellCheck={false}
             title={path}
           />
+          {!editPath && ready && (
+            <div
+              ref={crumbs}
+              className="file-crumbs"
+              onClick={() => pathInput.current?.focus()}
+              title="点击空白处编辑路径"
+            >
+              <button
+                type="button"
+                disabled={loading}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  load("/");
+                }}
+                title="根目录"
+              >
+                /
+              </button>
+              {parts.map((part, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  disabled={loading}
+                  title={parts.slice(0, i + 1).join("/")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    load("/" + parts.slice(0, i + 1).join("/"));
+                  }}
+                >
+                  {part}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="path-edit"
+                title="编辑路径"
+                aria-label="编辑路径"
+              >
+                <Icon name="edit" size={14} />
+              </button>
+            </div>
+          )}
         </form>
         <button
           className="icon-button"
@@ -380,7 +585,7 @@ export function FilePanel({
           className="toolbar-button"
           aria-label="上传文件"
           title="上传文件，也可拖入此区域"
-          disabled={loading || !ready}
+          disabled={loading || !ready || !!operation}
           onClick={() => choose(false)}
         >
           <Icon name="upload" size={16} />
@@ -390,7 +595,7 @@ export function FilePanel({
           className="toolbar-button"
           title="上传文件夹，保留目录结构"
           aria-label="上传文件夹"
-          disabled={loading || !ready}
+          disabled={loading || !ready || !!operation}
           onClick={() => choose(true)}
         >
           <Icon name="folderUp" size={16} />
@@ -447,6 +652,30 @@ export function FilePanel({
           跟随终端
         </label>
       </div>
+      {operation && (
+        <div className="file-selection" role="status">
+          {operation}
+        </div>
+      )}
+      {checked.size > 0 && !operation && (
+        <div className="file-selection">
+          <span>已选 {checked.size} 项</span>
+          <button
+            disabled={loading}
+            title="最多 100 个普通文件，共 64 MiB"
+            onClick={archive}
+          >
+            <Icon name="download" size={14} />
+            打包下载
+          </button>
+          <button onClick={() => copy([...checked].map(full).join("\n"))}>
+            复制路径
+          </button>
+          <button className="ml-auto" onClick={() => setChecked(new Set())}>
+            清空选择
+          </button>
+        </div>
+      )}
       {loadError && (
         <div role="alert" className="file-error">
           <span>{loadError}</span>
@@ -482,6 +711,20 @@ export function FilePanel({
           <table className="file-table">
             <thead>
               <tr>
+                <th className="check-cell">
+                  <input
+                    type="checkbox"
+                    aria-label="全选当前可见文件"
+                    checked={all}
+                    disabled={loading || !selectable.length}
+                    onChange={(e) =>
+                      selectNames(
+                        selectable.map((x) => x.name),
+                        e.target.checked,
+                      )
+                    }
+                  />
+                </th>
                 {heading("name", "名称")}
                 {heading("size", "大小")}
                 {heading("modTime", "修改时间")}
@@ -493,7 +736,60 @@ export function FilePanel({
             </thead>
             <tbody>
               {visible.map((entry) => (
-                <tr key={entry.name} className="group">
+                <tr
+                  key={entry.name}
+                  className="group"
+                  data-checked={checked.has(entry.name)}
+                  onContextMenu={(e) => {
+                    if (loading) return;
+                    const filename = full(entry.name);
+                    menu.show(e, [
+                      {
+                        label: entry.isDir ? "打开目录" : "下载文件",
+                        onClick: () => {
+                          if (entry.isDir) void load(filename);
+                          else {
+                            const a = document.createElement("a");
+                            a.href = api.downloadUrl(sessionId, filename);
+                            a.download = entry.name;
+                            a.click();
+                          }
+                        },
+                      },
+                      { label: "复制完整路径", onClick: () => copy(filename) },
+                      { label: "复制名称", onClick: () => copy(entry.name) },
+                      ...(!entry.isDir && !entry.isLink && onEdit
+                        ? [
+                            {
+                              label: "编辑文本",
+                              onClick: () => onEdit(filename),
+                            },
+                          ]
+                        : []),
+                      { label: "重命名", onClick: () => rename(entry) },
+                      {
+                        label: "删除",
+                        danger: true,
+                        onClick: () => remove(entry),
+                      },
+                    ]);
+                  }}
+                >
+                  <td className="check-cell">
+                    {!entry.isDir &&
+                      !entry.isLink &&
+                      entry.mode.startsWith("-") && (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择文件 ${entry.name}`}
+                          disabled={loading}
+                          checked={checked.has(entry.name)}
+                          onChange={(e) =>
+                            selectNames([entry.name], e.target.checked)
+                          }
+                        />
+                      )}
+                  </td>
                   <td>
                     {entry.isDir ? (
                       <button

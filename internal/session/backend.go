@@ -80,6 +80,14 @@ type FileClient interface {
 	RealPath(path string) (string, error) // resolve "." , "~" , symlinks
 }
 
+// RevisionFileClient protects a queued replacement, including manual retries.
+type RevisionFileClient interface {
+	UploadRevision(ctx context.Context, path string) (string, error)
+	WriteRevision(ctx context.Context, path string, src io.Reader, expected string) (int64, error)
+}
+
+var ErrUploadConflict = errors.New("目标文件已变化，未覆盖。请刷新目录并重新选择文件")
+
 // NewFileClient publishes a new file without replacing an existing entry.
 type NewFileClient interface {
 	WriteNew(ctx context.Context, path string, src io.Reader) (int64, error)

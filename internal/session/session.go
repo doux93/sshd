@@ -29,6 +29,7 @@ const (
 
 // Info is the read-only snapshot exposed to transports and APIs.
 type Info struct {
+	EndReason  string    `json:"endReason,omitempty"`
 	RecoveryID string    `json:"recoveryId,omitempty"`
 	ID         ID        `json:"id"`
 	Label      string    `json:"label"`
@@ -89,9 +90,13 @@ func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	attached, cwd := 0, ""
+	reason := ""
 	if s.term != nil {
 		attached = s.term.AttachedCount()
 		cwd = s.term.Cwd()
+		if s.state == StateClosed {
+			reason = s.term.EndReason()
+		}
 	}
 	_, hasFiles := s.backend.(FileBackend)
 	return Info{
@@ -101,6 +106,7 @@ func (s *Session) Info() Info {
 		Kind:       s.backend.Kind(),
 		Target:     s.backend.Target(),
 		State:      s.state,
+		EndReason:  reason,
 		Attached:   attached,
 		Cwd:        cwd,
 		HasFiles:   hasFiles,

@@ -216,6 +216,7 @@ printf '%s' "$port"
     const [major, minor, patch] = packageVersion.split('-')[0].split('.').map(Number);
     const dailyFeatures = !process.env.RELEASE_TAG || major > 0 || minor > 3 || (minor === 3 && patch >= 3);
     const workspaceFeatures = dailyFeatures && packageVersion !== '0.3.3-beta.1';
+    const beta3 = workspaceFeatures && packageVersion !== '0.3.3-beta.2';
     if (dailyFeatures) {
       // The isolated sshd is both the gateway and the endpoint on its own loopback.
       const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
@@ -342,6 +343,25 @@ printf '%s' "$port"
         assert.equal(await (await api('/files/download' + query(nested))).text(), 'nested');
         await page.getByRole('button', { name: '收起上传队列' }).click();
         check('Windows folder selection preserves nested Chinese paths and refuses duplicate files');
+        if (beta3) {
+          const revision = (await json('/files/revision' + query(nested))).revision;
+          const replacement = content => fetch(url.origin + '/api/files/upload' + query(nested), {
+            method: 'POST', headers: { 'X-Auth-Token': url.searchParams.get('token'), 'If-Match': '"' + revision + '"' }, body: content,
+          });
+          await ok('/files/upload' + query(nested) + '&checked=1', { method: 'POST', body: 'missing revision' }, 400);
+          assert.equal((await replacement('second')).status, 200);
+          assert.equal((await replacement('repeat')).status, 409);
+          assert.equal(await (await api('/files/download' + query(nested))).text(), 'second');
+          check('Queued SFTP replacement rejects a stale revision even for same-length contents');
+          const zip = await api('/files/archive?session=' + session.id, { method: 'POST', data: {
+            directory: '/home/' + user, names: [name, '已重命名 文件.bin']
+          } });
+          assert.equal(zip.status, 200);
+          const archive = Buffer.from(await zip.arrayBuffer());
+          assert.equal(archive.readUInt32LE(0), 0x04034b50);
+          assert.ok(archive.includes(payload) && archive.includes(Buffer.from('external')) && archive.includes(Buffer.from(name)));
+          check('Selected file ZIP contains the original 2 MiB payload and Chinese text filename');
+        }
       }
       await page.getByRole('button', { name: '会话库', exact: true }).click();
       await page.getByLabel('断线后自动恢复保活终端').check();
@@ -414,6 +434,22 @@ printf '%s' "$port"
     await page.screenshot({ path: join(output, 'windows-linux-recovery.png'), fullPage: true, animations: 'disabled' });
     check('Browser finds recovered terminal after executable restart');
 
+    if (beta3) {
+      for (const factor of [1.25, 1.5, 1.75]) {
+        const sample = await browser.newPage({ viewport: { width: Math.round(1280 / factor), height: Math.round(900 / factor) }, deviceScaleFactor: factor });
+        await sample.goto(url.href);
+        await expect(sample.getByRole('tab', { name: node.name, exact: true })).toBeVisible();
+        await expect(sample.locator('.xterm-helper-textarea')).toHaveCount(1);
+        assert.equal(await sample.evaluate(() => devicePixelRatio), factor);
+        await sample.getByRole('button', { name: '工作台诊断与显示设置' }).click();
+        const diagnostics = sample.getByRole('dialog', { name: '工作台诊断与显示设置' });
+        await expect(diagnostics).toContainText(packageVersion + ' / ' + packageVersion);
+        assert.equal(await sample.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+        await sample.screenshot({ path: join(output, 'scale-' + factor + '.png') });
+        await sample.close();
+      }
+      check('Native Windows Chromium at simulated 125%, 150% and 175% retains desktop controls and matching program/UI versions');
+    }
     await ok('/files/delete?session=' + session.id, { method: 'POST', data: { path: renamedPath } });
     await ok('/recovery/' + session.recoveryId + '/terminate', { method: 'POST', data: {} }, 400);
     assert.deepEqual(await measure(terminal, 'CONFIRMATION'), original);

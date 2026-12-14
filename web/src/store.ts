@@ -86,6 +86,12 @@ interface AppState {
   alerts: AlertRecord[];
   openRecovered(result: SessionInfo): void;
   replaceRecoveredView(previous: string, result: SessionInfo): void;
+  pinned: string[];
+  closedViews: string[];
+  pinView(id: string): void;
+  moveView(id: string, to: string): void;
+  closeOthers(id: string): void;
+  reopen(): void;
   closeView(id: string): void;
   toggleFavorite(id: string): void;
   focusNode(id: string | null): void;
@@ -95,7 +101,11 @@ interface AppState {
   nodes: NodeInfo[];
   activeId: string | null;
   quickConnectOpen: boolean;
-  editingNode: { node?: NodeInfo; parentId: string } | null; // undefined node = create
+  editingNode: {
+    node?: NodeInfo;
+    template?: NodeInfo;
+    parentId: string;
+  } | null; // undefined node = create
   hostKeyPrompt: HostKeyPrompt | null;
   error: string | null;
   connecting: boolean;
@@ -103,7 +113,9 @@ interface AppState {
 
   setActive(id: string | null): void;
   setQuickConnectOpen(open: boolean): void;
-  setEditingNode(v: { node?: NodeInfo; parentId: string } | null): void;
+  setEditingNode(
+    v: { node?: NodeInfo; template?: NodeInfo; parentId: string } | null,
+  ): void;
   setHostKeyPrompt(p: HostKeyPrompt | null): void;
   setError(msg: string | null): void;
   setSessionCwd(id: string, cwd: string): void;
@@ -119,6 +131,59 @@ export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   recoveries: [],
   openIds: initialViews,
+  pinned: stringList(readPreference("pinned", [])).filter((id) =>
+    initialViews.includes(id),
+  ),
+  closedViews: [],
+  pinView: (id) => {
+    const { openIds, activeId, sessions, pinned } = get();
+    if (!openIds.includes(id)) return;
+    const next = pinned.includes(id)
+      ? pinned.filter((x) => x !== id)
+      : [...pinned, id];
+    const ids = [
+      ...openIds.filter((x) => next.includes(x)),
+      ...openIds.filter((x) => !next.includes(x)),
+    ];
+    writePreference("pinned", next);
+    saveViews(ids, activeId, sessions);
+    set({ openIds: ids, pinned: next });
+  },
+  moveView: (id, to) => {
+    const { openIds, activeId, sessions, pinned } = get();
+    if (
+      id === to ||
+      !openIds.includes(id) ||
+      !openIds.includes(to) ||
+      pinned.includes(id) !== pinned.includes(to)
+    )
+      return;
+    const ids = openIds.filter((x) => x !== id);
+    ids.splice(openIds.indexOf(to), 0, id);
+    saveViews(ids, activeId, sessions);
+    set({ openIds: ids });
+  },
+  closeOthers: (id) => {
+    const { openIds, sessions, pinned, closedViews } = get();
+    if (!openIds.includes(id)) return;
+    const ids = openIds.filter((x) => x === id || pinned.includes(x));
+    saveViews(ids, id, sessions, true);
+    set({
+      openIds: ids,
+      activeId: id,
+      closedViews: [
+        ...openIds.filter((x) => !ids.includes(x)),
+        ...closedViews,
+      ].slice(0, 50),
+    });
+  },
+  reopen: () => {
+    const st = get();
+    const id = st.closedViews.find(
+      (id) => st.sessions.some((s) => s.id === id) && !st.openIds.includes(id),
+    );
+    if (id) st.setActive(id);
+  },
   favorites: stringList(readPreference("favorites", [])),
   recent,
   focusedNodeId: new URL(window.location.href).searchParams.get("node"),
@@ -154,6 +219,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     ];
     const active = activeId === previous ? result.id : activeId;
     sessionRefresh++;
+    const pinned = [
+      ...new Set(get().pinned.map((id) => (id === previous ? result.id : id))),
+    ];
+    writePreference("pinned", pinned);
+    set({ pinned });
     saveViews(ids, active, [...sessions, result]);
     set({
       openIds: ids,
@@ -164,9 +234,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
   closeView: (id) => {
+    if (get().pinned.includes(id) || !get().openIds.includes(id)) return;
     const next = closeView(get().openIds, get().activeId, id);
     saveViews(next.openIds, next.activeId, get().sessions, true);
-    set(next);
+    set({
+      ...next,
+      closedViews: [id, ...get().closedViews.filter((x) => x !== id)].slice(
+        0,
+        50,
+      ),
+    });
   },
   refreshAlerts: async () => {
     try {
@@ -212,7 +289,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? [...get().openIds, id]
         : get().openIds;
     saveViews(openIds, id, get().sessions);
-    set({ activeId: id, openIds });
+    set({
+      activeId: id,
+      openIds,
+      closedViews: get().closedViews.filter((x) => x !== id),
+    });
   },
   setQuickConnectOpen: (open) => set({ quickConnectOpen: open }),
   setEditingNode: (v) => set({ editingNode: v }),
@@ -245,7 +326,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       sessions.map((s) => s.id),
     );
     saveViews(next.openIds, next.activeId, sessions);
-    set({ sessions, recoveries, ...next });
+    const pinned = get().pinned.filter((id) => next.openIds.includes(id));
+    writePreference("pinned", pinned);
+    set({
+      sessions,
+      recoveries,
+      ...next,
+      pinned,
+      closedViews: get().closedViews.filter((id) =>
+        sessions.some((s) => s.id === id),
+      ),
+    });
   },
 
   refreshNodes: async () => {

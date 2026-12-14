@@ -1,6 +1,9 @@
 package session
 
 import (
+	"errors"
+	"io"
+	"net"
 	"sync"
 	"time"
 )
@@ -71,6 +74,7 @@ type Terminal struct {
 	cols      int
 	rows      int
 	done      bool
+	endReason string
 	onExit    func()
 	lastEmpty time.Time // when the subscriber count last dropped to zero
 
@@ -112,6 +116,23 @@ func (t *Terminal) readPump() {
 			t.broadcast(chunk)
 		}
 		if err != nil {
+			var networkError net.Error
+			reason := "stream"
+			switch {
+			case errors.Is(err, io.EOF):
+				reason = "eof"
+			case errors.As(err, &networkError):
+				if networkError.Timeout() {
+					reason = "timeout"
+				} else {
+					reason = "network"
+				}
+			}
+			t.mu.Lock()
+			if !t.done {
+				t.endReason = reason
+			}
+			t.mu.Unlock()
 			t.shutdown()
 			return
 		}
@@ -378,6 +399,10 @@ func (t *Terminal) applySize() error {
 	}
 	return t.io.Resize(cols, rows)
 }
+
+// EndReason omits transport error text, which can contain endpoint addresses.
+func (t *Terminal) EndReason() string { t.mu.Lock(); defer t.mu.Unlock(); return t.endReason }
+
 func (t *Terminal) IsClosed() bool { t.mu.Lock(); defer t.mu.Unlock(); return t.done }
 
 // Snapshot reads recent raw output without creating an attachment or resetting idle TTL.

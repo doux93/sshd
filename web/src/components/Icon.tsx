@@ -1,5 +1,11 @@
 import type { CSSProperties } from "react";
 const paths = {
+  pin: "M9 3h6m-5 0v6l-4 5v1h12v-1l-4-5V3m-2 12v6",
+  restore: "M3 7v5h5M4 11a8 8 0 1 1 1 6m7-10v5l3 2",
+  pulse: "M2 12h5l3-8 4 16 3-8h5",
+  tag: "M3 4h9l9 9-8 8-10-10zM8 8h.5",
+  more: "M5 12h.5M12 12h.5M19 12h.5",
+
   folderUp: "M3 7V5h6l2 2h10v13H3Zm9 10v-6m-3 3 3-3 3 3",
   folderPlus: "M3 7V5h6l2 2h10v13H3Zm9 4v6m-3-3h6",
   rename: "M3 7h5m8 0h5v10h-5M8 17H3V7m6-4h6m-3 0v18m-3 0h6",

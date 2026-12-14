@@ -135,7 +135,7 @@ export function TransferPanel({ onClose }: { onClose(): void }) {
                         if (
                           replacement &&
                           !window.confirm(
-                            `在恢复的会话 ${replacement.label} 中重新上传到 ${job.path}？${job.folder ? "" : "可能覆盖同名文件。"}`,
+                            `在恢复的会话 ${replacement.label} 中重新上传到 ${job.path}？${job.revision ? "仅当原文件内容未变化时覆盖。" : "同名文件不会被覆盖。"}`,
                           )
                         )
                           return;

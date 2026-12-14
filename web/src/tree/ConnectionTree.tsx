@@ -2,7 +2,12 @@ import { useState } from "react";
 import { api, type NodeInfo } from "../api/client";
 import { useAppStore } from "../store";
 import { Icon } from "../components/Icon";
+import { useContextMenu } from "../ContextMenu";
+import { HostTag, HostManager, useHostTags } from "./HostTags";
 export function ConnectionTree() {
+  const tags = useHostTags(),
+    menu = useContextMenu();
+  const [organize, setOrganize] = useState<NodeInfo | null | false>(false);
   const st = useAppStore(),
     [query, setQuery] = useState(""),
     [mode, setMode] = useState<"all" | "favorites" | "recent">("all"),
@@ -12,7 +17,7 @@ export function ConnectionTree() {
   const selected = hosts.filter(
     (n) =>
       (!q ||
-        `${n.name} ${n.config.host} ${n.config.user}`
+        `${n.name} ${n.config.host} ${n.config.user} ${tags[n.id]?.text ?? ""}`
           .toLocaleLowerCase()
           .includes(q)) &&
       (mode !== "favorites" || st.favorites.includes(n.id)) &&
@@ -76,8 +81,36 @@ export function ConnectionTree() {
   function row(n: NodeInfo, depth = 0) {
     const isFolder = n.kind === "folder",
       live = st.sessions.some((s) => s.nodeId === n.id && s.state === "active");
+    const actions = [
+      ...(isFolder
+        ? [
+            {
+              label: "新建主机",
+              onClick: () => st.setEditingNode({ parentId: n.id }),
+            },
+            { label: "新建子文件夹", onClick: () => folder(n.id) },
+          ]
+        : [
+            {
+              label: live ? "再开一个连接" : "连接主机",
+              onClick: () => st.connectNode(n.id),
+            },
+            {
+              label: "复制连接配置",
+              onClick: () =>
+                st.setEditingNode({ template: n, parentId: n.parentId }),
+            },
+            { label: "标签与分组", onClick: () => setOrganize(n) },
+          ]),
+      {
+        label: isFolder ? "编辑文件夹" : "编辑连接",
+        onClick: () => st.setEditingNode({ node: n, parentId: n.parentId }),
+      },
+      { label: "删除", danger: true, onClick: () => remove(n) },
+    ];
     return (
       <div
+        onContextMenu={(e) => menu.show(e, actions)}
         key={n.id}
         data-current={
           !isFolder &&
@@ -117,14 +150,19 @@ export function ConnectionTree() {
             <Icon name={isFolder ? "folder" : "server"} size={16} />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm">{n.name}</span>
+            <span title={n.name} className="block truncate text-sm">
+              {n.name}
+            </span>
             {!isFolder && (
-              <span className="block truncate text-[11px] text-slate-500">
-                {n.config.user && `${n.config.user}@`}
-                {n.config.host}
-                {n.config.port && n.config.port !== 22
-                  ? `:${n.config.port}`
-                  : ""}
+              <span className="flex items-center gap-1 text-[11px] text-slate-500">
+                <HostTag id={n.id} />
+                <span className="truncate">
+                  {n.config.user && `${n.config.user}@`}
+                  {n.config.host}
+                  {n.config.port && n.config.port !== 22
+                    ? `:${n.config.port}`
+                    : ""}
+                </span>
               </span>
             )}
           </span>
@@ -151,56 +189,15 @@ export function ConnectionTree() {
             <Icon name="star" size={14} />
           </button>
         )}
-        <details className="relative">
-          <summary
-            className="icon-button list-none text-lg"
-            aria-label={`${n.name} 操作`}
-          >
-            ⋯
-          </summary>
-          <div
-            className="absolute right-0 top-8 z-30 w-36 rounded-lg border border-slate-600 bg-slate-900 p-1 shadow-xl"
-            onClick={(e) => {
-              e.currentTarget.parentElement?.removeAttribute("open");
-            }}
-          >
-            {!isFolder && (
-              <button
-                className="tree-menu-item"
-                onClick={() => st.connectNode(n.id)}
-              >
-                {live ? "再开一个连接" : "连接主机"}
-              </button>
-            )}
-            <button
-              className="tree-menu-item"
-              onClick={() =>
-                st.setEditingNode({ node: n, parentId: n.parentId })
-              }
-            >
-              编辑{isFolder ? "文件夹" : "连接"}
-            </button>
-            {isFolder && (
-              <>
-                <button
-                  className="tree-menu-item"
-                  onClick={() => st.setEditingNode({ parentId: n.id })}
-                >
-                  新建主机
-                </button>
-                <button className="tree-menu-item" onClick={() => folder(n.id)}>
-                  新建子文件夹
-                </button>
-              </>
-            )}
-            <button
-              className="tree-menu-item !text-rose-300"
-              onClick={() => remove(n)}
-            >
-              删除
-            </button>
-          </div>
-        </details>
+        <button
+          aria-label={`${n.name} 操作`}
+          aria-haspopup="menu"
+          className="icon-button"
+          title="更多操作"
+          onClick={(e) => menu.show(e, actions)}
+        >
+          <Icon name="more" size={18} />
+        </button>
       </div>
     );
   }
@@ -222,12 +219,20 @@ export function ConnectionTree() {
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {menu.node}
+      {organize !== false && (
+        <HostManager
+          initial={organize}
+          onClose={() => setOrganize(false)}
+          onMove={(id) => setExpanded((p) => new Set(p).add(id))}
+        />
+      )}
       <div className="px-3">
         <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950/50 px-3 py-2 text-slate-500">
           <Icon name="search" size={15} />
           <input
             className="min-w-0 flex-1 bg-transparent text-sm text-slate-200 outline-none"
-            placeholder="搜索名称、地址或用户"
+            placeholder="名称、地址、用户或标签"
             aria-label="搜索主机"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -292,6 +297,15 @@ export function ConnectionTree() {
           {hosts.length} 台主机
         </span>
         <div className="flex">
+          <button
+            className="icon-button"
+            disabled={!hosts.length}
+            title="批量整理主机"
+            aria-label="批量整理主机"
+            onClick={() => setOrganize(null)}
+          >
+            <Icon name="tag" size={16} />
+          </button>
           <button
             className="icon-button"
             aria-label="导入服务运行机器的 SSH 配置"

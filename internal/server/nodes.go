@@ -291,3 +291,21 @@ func (s *Server) handleImportSSHConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"imported": len(nodes), "skipped": len(hosts) - len(nodes), "warnings": warnings})
 }
+
+func (s *Server) handleMoveConnections(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs    []string `json:"ids"`
+		Parent *string  `json:"parentId"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req) != nil || req.Parent == nil {
+		writeError(w, 400, errors.New("请选择目标文件夹"))
+		return
+	}
+	s.nodeMu.Lock()
+	defer s.nodeMu.Unlock()
+	if err := s.store.MoveConnections(req.IDs, *req.Parent); err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

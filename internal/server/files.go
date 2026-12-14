@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +36,7 @@ func (s *Server) resolveFiles(r *http.Request) (session.FileClient, error) {
 // writeFileError maps SFTP failures onto sensible HTTP statuses.
 func writeFileError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, session.ErrTextConflict):
+	case errors.Is(err, session.ErrTextConflict), errors.Is(err, session.ErrUploadConflict):
 		writeError(w, 409, err)
 	case errors.Is(err, session.ErrNotText):
 		writeError(w, 422, err)
@@ -116,6 +118,26 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, f)
 }
 
+func (s *Server) handleUploadRevision(w http.ResponseWriter, r *http.Request) {
+	files, err := s.resolveFiles(r)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writer, ok := files.(session.RevisionFileClient)
+	if !ok {
+		writeError(w, 501, errors.New("当前主机不支持上传校验"))
+		return
+	}
+	rev, err := writer.UploadRevision(r.Context(), r.URL.Query().Get("path"))
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]string{"revision": rev})
+}
+
 // handleFileUpload streams the raw request body to the remote path, so
 // memory use stays flat regardless of file size.
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +157,27 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write := atomic.WriteAtomic
-	if r.URL.Query().Get("createOnly") == "1" {
+	createOnly := r.URL.Query().Get("createOnly") == "1"
+	if values, present := r.Header["If-Match"]; present || r.URL.Query().Get("checked") == "1" {
+		writer, ok := files.(session.RevisionFileClient)
+		if !ok {
+			writeError(w, 501, errors.New("当前主机不支持上传校验"))
+			return
+		}
+		tag := r.Header.Get("If-Match")
+		if len(values) != 1 || len(tag) != 66 || tag[0] != '"' || tag[65] != '"' || createOnly {
+			writeError(w, 400, errors.New("无效的上传版本"))
+			return
+		}
+		expected := tag[1:65]
+		if _, err := hex.DecodeString(expected); err != nil {
+			writeError(w, 400, err)
+			return
+		}
+		write = func(ctx context.Context, p string, src io.Reader) (int64, error) {
+			return writer.WriteRevision(ctx, p, src, expected)
+		}
+	} else if createOnly {
 		creator, ok := files.(session.NewFileClient)
 		if !ok {
 			writeError(w, http.StatusNotImplemented, errors.New("backend does not support create-only uploads"))
@@ -144,8 +186,8 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		write = creator.WriteNew
 	}
 	written, err := write(r.Context(), p, r.Body)
-	if errors.Is(err, os.ErrExist) {
-		writeError(w, http.StatusConflict, err)
+	if errors.Is(err, os.ErrExist) || errors.Is(err, session.ErrUploadConflict) || errors.Is(err, session.ErrTextConflict) {
+		writeError(w, http.StatusConflict, session.ErrUploadConflict)
 		return
 	}
 	if err != nil {

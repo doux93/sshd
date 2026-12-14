@@ -3,6 +3,7 @@ package sshclient
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -19,6 +20,67 @@ func (s *sftpClient) WriteAtomic(ctx context.Context, p string, src io.Reader) (
 
 func (s *sftpClient) WriteNew(ctx context.Context, p string, src io.Reader) (int64, error) {
 	return s.writeAtomic(ctx, p, src, true, nil)
+}
+
+// Use a digest rather than size/mtime: SFTP often has only second resolution.
+func (s *sftpClient) UploadRevision(ctx context.Context, p string) (string, error) {
+	dst, err := s.resolveMutationPath(p)
+	if err != nil {
+		return "", err
+	}
+	if !path.IsAbs(p) || dst != path.Clean(p) {
+		return "", session.ErrUploadConflict
+	}
+	fi, err := s.client.Lstat(dst)
+	if os.IsNotExist(err) {
+		return "", session.ErrUploadConflict
+	}
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", session.ErrUploadConflict
+	}
+	f, err := s.client.Open(dst)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	stop := context.AfterFunc(ctx, func() { f.Close() })
+	defer stop()
+	digest := sha256.New()
+	n, err := io.Copy(digest, io.LimitReader(f, fi.Size()+1))
+	if err != nil {
+		return "", err
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if n != fi.Size() {
+		return "", session.ErrUploadConflict
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (s *sftpClient) WriteRevision(ctx context.Context, p string, src io.Reader, expected string) (int64, error) {
+	check := func(dst string) error {
+		if dst != path.Clean(p) {
+			return session.ErrUploadConflict
+		}
+		actual, err := s.UploadRevision(ctx, p)
+		if err != nil {
+			return err
+		}
+		if actual != expected {
+			return session.ErrUploadConflict
+		}
+		return nil
+	}
+	// Reject stale retries before streaming. Check again under the commit lock.
+	if err := check(path.Clean(p)); err != nil {
+		return 0, err
+	}
+	return s.writeAtomic(ctx, p, src, false, check)
 }
 
 // Only one commit may be in progress for a given destination in this

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sshx/internal/session"
 )
 
 func openSSHSFTP(t *testing.T) *sftpClient {
@@ -184,3 +186,49 @@ func TestWriteNewNeverReplacesDestination(t *testing.T) {
 		t.Fatalf("unexpected temporary files %v, %v", entries, err)
 	}
 }
+
+func TestQueuedRevisionRejectsStaleAndMidstreamChanges(t *testing.T) {
+	c := openSSHSFTP(t)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "data.bin")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("abc")
+	version, err := c.UploadRevision(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("def")
+	if _, err = c.WriteRevision(t.Context(), p, strings.NewReader("new"), version); !errors.Is(err, session.ErrUploadConflict) {
+		t.Fatalf("stale retry: %v", err)
+	}
+	write("abc")
+	src := io.MultiReader(strings.NewReader("begin"), readerFunc(func(_ []byte) (int, error) { write("xyz"); return 0, io.EOF }))
+	if _, err = c.WriteRevision(t.Context(), p, src, version); !errors.Is(err, session.ErrUploadConflict) {
+		t.Fatalf("mid-stream: %v", err)
+	}
+	if b, e := os.ReadFile(p); e != nil || string(b) != "xyz" {
+		t.Fatalf("lost external version: %q %v", b, e)
+	}
+	if entries, e := os.ReadDir(dir); e != nil || len(entries) != 1 {
+		t.Fatalf("temporary files: %v %v", entries, e)
+	}
+	version, err = c.UploadRevision(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.WriteRevision(t.Context(), p, strings.NewReader("new"), version); err != nil {
+		t.Fatal(err)
+	}
+	if b, e := os.ReadFile(p); e != nil || string(b) != "new" {
+		t.Fatalf("failed to update %q %v", b, e)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(b []byte) (int, error) { return f(b) }

@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import { createPortal } from "react-dom";
 
 export interface ContextMenuItem {
   label: string;
@@ -20,7 +28,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   const [pos, setPos] = useState({ x, y });
 
   // Reposition if the menu would overflow the viewport.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -34,6 +42,9 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     if (nx < pad) nx = pad;
     if (ny < pad) ny = pad;
     setPos({ x: nx, y: ny });
+    el.querySelector<HTMLElement>("button:enabled")?.focus({
+      preventScroll: true,
+    });
   }, [x, y]);
 
   // Close on outside click, scroll, or Escape.
@@ -42,21 +53,48 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" || e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const list = Array.from(
+        ref.current?.querySelectorAll<HTMLButtonElement>("button:enabled") ??
+          [],
+      );
+      const i = list.indexOf(document.activeElement as HTMLButtonElement);
+      list[
+        e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? list.length - 1
+            : (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length
+      ]?.focus();
     };
-    document.addEventListener("mousedown", down);
-    document.addEventListener("keydown", key);
+    const hide = (e: Event) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("keydown", key, true);
+    document.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", onClose);
     return () => {
-      document.removeEventListener("mousedown", down);
-      document.removeEventListener("keydown", key);
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("keydown", key, true);
+      document.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", onClose);
     };
   }, [onClose]);
 
   return (
     <div
       ref={ref}
+      role="menu"
       style={{ position: "fixed", left: pos.x, top: pos.y, zIndex: 70 }}
-      className="min-w-44 rounded-md border border-slate-600 bg-slate-800 py-1 shadow-2xl"
+      className="work-menu"
       onContextMenu={(e) => e.preventDefault()}
     >
       {items.map((item, i) =>
@@ -65,6 +103,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
         ) : (
           <button
             key={i}
+            role="menuitem"
             disabled={item.disabled}
             onClick={() => {
               if (item.disabled) return;
@@ -83,14 +122,38 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   );
 }
 
-// Convenient wrapper: parent holds whether the menu is open, and where.
-interface ContextMenuPropsExternal {
-  x: number;
-  y: number;
-  items: ContextMenuItem[];
-  onClose: () => void;
+export function useContextMenu() {
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+    focus: HTMLElement | null;
+  } | null>(null);
+  function show(e: ReactMouseEvent, items: ContextMenuItem[]) {
+    e.preventDefault();
+    e.stopPropagation();
+    const box = e.currentTarget.getBoundingClientRect();
+    const keyboard = e.clientX === 0 && e.clientY === 0;
+    setMenu({
+      x: keyboard ? box.left : e.clientX,
+      y: keyboard ? box.bottom : e.clientY,
+      items,
+      focus: document.activeElement as HTMLElement | null,
+    });
+  }
+  function close() {
+    setMenu(null);
+    menu?.focus?.focus({ preventScroll: true });
+  }
+  return {
+    show,
+    node: menu
+      ? createPortal(<ContextMenu {...menu} onClose={close} />, document.body)
+      : null,
+  };
 }
 
+interface ContextMenuPropsExternal extends ContextMenuProps {}
 export function ContextMenuHost({
   menu,
   children,

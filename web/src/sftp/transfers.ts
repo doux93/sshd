@@ -21,6 +21,7 @@ export interface Transfer {
   file: File | null;
   folder?: FolderBatch;
   recoveryId?: string;
+  revision?: string;
 }
 type Upload = (
   session: string,
@@ -29,6 +30,7 @@ type Upload = (
   progress: (loaded: number, total: number) => void,
   signal: AbortSignal,
   createOnly?: boolean,
+  revision?: string,
 ) => Promise<void>;
 export class UploadQueue {
   private jobs: Transfer[] = [];
@@ -66,7 +68,11 @@ export class UploadQueue {
     target: string,
     directory: string,
     files: File[],
-    options: { folderName?: string; recoveryId?: string } = {},
+    options: {
+      folderName?: string;
+      recoveryId?: string;
+      revisions?: Map<string, string>;
+    } = {},
   ) {
     if (this.jobs.filter((j) => j.file).length + files.length > 100)
       throw new Error("上传队列最多保留 100 个文件，请先清理已结束的任务。");
@@ -82,6 +88,7 @@ export class UploadQueue {
       ...this.jobs,
       ...files.map((file, i) => ({
         recoveryId: options.recoveryId,
+        revision: folder ? undefined : options.revisions?.get(file.name),
         folder,
         id: crypto.randomUUID(),
         sessionId,
@@ -173,7 +180,8 @@ export class UploadQueue {
                 });
             },
             controller.signal,
-            !!job.folder,
+            !job.revision,
+            job.revision,
           );
           if (!controller.signal.aborted)
             this.update(job.id, {
@@ -199,8 +207,8 @@ export class UploadQueue {
   }
 }
 export const uploadQueue = new UploadQueue(
-  (session, path, file, progress, signal, createOnly) =>
-    api.uploadFile(session, path, file, progress, signal, createOnly),
+  (session, path, file, progress, signal, createOnly, revision) =>
+    api.uploadFile(session, path, file, progress, signal, createOnly, revision),
 );
 export function useTransfers() {
   return useSyncExternalStore(uploadQueue.subscribe, uploadQueue.getSnapshot);

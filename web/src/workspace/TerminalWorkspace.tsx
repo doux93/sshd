@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { HostTag } from "../tree/HostTags";
 import { useAppStore } from "../store";
 import { TerminalView, type TerminalActions } from "../terminal/TerminalView";
 import { readPreference, writePreference } from "./preferences";
@@ -51,6 +52,7 @@ export function TerminalWorkspace() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="terminal-toolbar">
+        <HostTag id={active?.nodeId} />
         <div
           className="terminal-context"
           title={`${active?.target ?? ""}${active?.cwd ? " · " + active.cwd : ""}`}
@@ -147,6 +149,7 @@ export function TerminalWorkspace() {
             >
               {displayed.length === 2 && (
                 <div className="flex h-8 shrink-0 items-center gap-2 px-2 text-xs">
+                  <HostTag id={session.nodeId} />
                   <span className="truncate">{session.label}</span>
                   <span className="truncate font-mono text-slate-500">
                     {session.target}

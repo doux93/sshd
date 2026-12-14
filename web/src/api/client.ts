@@ -73,6 +73,7 @@ export interface SessionInfo {
   kind: string;
   target: string;
   state: "active" | "closed";
+  endReason?: "network" | "timeout" | "eof" | "stream";
   /** Live client attachments; 0 = running detached on the server. */
   attached: number;
   /** Last directory reported by the remote shell via OSC 7. */
@@ -194,7 +195,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  binary = false,
+): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -241,11 +246,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     error.hint = hint;
     throw error;
   }
+  if (binary) return res.blob() as Promise<T>;
   if (res.status === 204) return undefined as T;
   return res.json();
 }
 
 export const api = {
+  version: () =>
+    request<{ version: string }>("/api/version", { cache: "no-store" }),
+  checkUpdate: () =>
+    request<{ newer: string }>("/api/updates/check", { method: "POST" }),
+  uploadRevision: (sessionId: string, path: string) =>
+    request<{ revision: string }>(
+      `/api/files/revision?session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`,
+      { cache: "no-store" },
+    ),
+  downloadArchive: (sessionId: string, directory: string, names: string[]) =>
+    request<Blob>(
+      `/api/files/archive?session=${encodeURIComponent(sessionId)}`,
+      { method: "POST", body: JSON.stringify({ directory, names }) },
+      true,
+    ),
   // sessions
   listRecovery: () => request<RecoveryInfo[]>("/api/recovery"),
   resumeRecovery: (
@@ -279,6 +300,11 @@ export const api = {
 
   // connection tree
   listNodes: () => request<NodeInfo[]>("/api/nodes"),
+  moveConnections: (ids: string[], parentId: string) =>
+    request<void>("/api/nodes/move", {
+      method: "POST",
+      body: JSON.stringify({ ids, parentId }),
+    }),
   createNode: (req: NodeRequest) =>
     request<NodeInfo>("/api/nodes", {
       method: "POST",
@@ -433,7 +459,8 @@ export const api = {
     file: File,
     onProgress?: (loaded: number, total: number) => void,
     signal?: AbortSignal,
-    createOnly = false,
+    createOnly = true,
+    revision?: string,
   ) =>
     new Promise<void>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -449,9 +476,10 @@ export const api = {
       }
       xhr.open(
         "POST",
-        `/api/files/upload?session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(remotePath)}${createOnly ? "&createOnly=1" : ""}`,
+        `/api/files/upload?session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(remotePath)}${createOnly ? "&createOnly=1" : "&checked=1"}`,
       );
       xhr.setRequestHeader("X-Auth-Token", getToken());
+      if (revision) xhr.setRequestHeader("If-Match", `"${revision}"`);
       xhr.timeout = 30 * 60 * 1000;
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) onProgress?.(e.loaded, e.total);
