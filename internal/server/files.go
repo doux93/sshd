@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 
@@ -133,7 +134,20 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, errors.New("backend does not support atomic uploads"))
 		return
 	}
-	written, err := atomic.WriteAtomic(r.Context(), p, r.Body)
+	write := atomic.WriteAtomic
+	if r.URL.Query().Get("createOnly") == "1" {
+		creator, ok := files.(session.NewFileClient)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, errors.New("backend does not support create-only uploads"))
+			return
+		}
+		write = creator.WriteNew
+	}
+	written, err := write(r.Context(), p, r.Body)
+	if errors.Is(err, os.ErrExist) {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return

@@ -165,3 +165,22 @@ func newSFTPClientPipe(rd io.Reader, wr io.WriteCloser) (*sftpClient, error) {
 	}
 	return &sftpClient{client: c}, nil
 }
+
+func TestWriteNewNeverReplacesDestination(t *testing.T) {
+	c := openSSHSFTP(t)
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "配置.ini")
+	if _, err := c.WriteNew(t.Context(), dst, strings.NewReader("one")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteNew(t.Context(), dst, strings.NewReader("two")); !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "one" {
+		t.Fatalf("changed destination %q, %v", data, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected temporary files %v, %v", entries, err)
+	}
+}

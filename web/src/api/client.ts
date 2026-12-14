@@ -251,7 +251,7 @@ export const api = {
   resumeRecovery: (
     id: string,
     accepts: Record<string, string>,
-    automatic?: { previousId: string; signal: AbortSignal },
+    automatic?: { previousId?: string; signal: AbortSignal },
   ) =>
     request<SessionInfo>(`/api/recovery/${id}/resume`, {
       method: "POST",
@@ -433,6 +433,7 @@ export const api = {
     file: File,
     onProgress?: (loaded: number, total: number) => void,
     signal?: AbortSignal,
+    createOnly = false,
   ) =>
     new Promise<void>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -448,7 +449,7 @@ export const api = {
       }
       xhr.open(
         "POST",
-        `/api/files/upload?session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(remotePath)}`,
+        `/api/files/upload?session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(remotePath)}${createOnly ? "&createOnly=1" : ""}`,
       );
       xhr.setRequestHeader("X-Auth-Token", getToken());
       xhr.timeout = 30 * 60 * 1000;

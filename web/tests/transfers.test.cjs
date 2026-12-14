@@ -101,3 +101,92 @@ test("saved command data rejects malformed and multiline entries", () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].command, "df -h");
 });
+
+const nested = (path) => ({
+  ...file(path.split("/").at(-1)),
+  webkitRelativePath: path,
+});
+test("a folder never flattens or escapes its root, and new directories are created just once", async () => {
+  const f = fixture();
+  const { api } = f.load("src/api/client.ts");
+  const { UploadQueue } = f.load("src/sftp/transfers.ts");
+  const mkdir = [],
+    uploads = [];
+  api.mkdir = async (id, path) => mkdir.push(path);
+  const q = new UploadQueue(async (id, path, file, cb, signal, createOnly) =>
+    uploads.push([path, createOnly]),
+  );
+  const add = (names, folderName = "文件") =>
+    q.enqueue("a", "host", "/safe", names.map(nested), { folderName });
+  for (const path of [
+    "dir/../a",
+    "dir//a",
+    "dir/./a",
+    "dir/\\bad/a",
+    "dir/a\u0000b",
+    "/etc/a",
+    "single",
+  ])
+    assert.throws(() => add([path]));
+  assert.throws(() => add(["dir/a", "dir/a"]));
+  assert.throws(() => add(["dir/a", "other/b"]));
+  assert.throws(() => add(["dir/a"], "../escape"));
+  assert.throws(() => add(Array(101).fill("dir/a")));
+  assert.equal(q.getSnapshot().length, 0);
+  add(["dir/sub/a", "dir/sub/中文 b"]);
+  await tick();
+  assert.deepEqual(mkdir, ["/safe/文件", "/safe/文件/sub"]);
+  assert.deepEqual(uploads, [
+    ["/safe/文件/sub/a", true],
+    ["/safe/文件/sub/中文 b", true],
+  ]);
+  api.mkdir = async () => {
+    throw Error("exists");
+  };
+  add(["dir/file", "dir/second"]);
+  await tick();
+  assert.equal(uploads.length, 2);
+  assert.ok(
+    q
+      .getSnapshot()
+      .slice(2)
+      .every((j) => j.status === "failed"),
+  );
+});
+test("pause between files and allow retry only with the matching recovered terminal", async () => {
+  const { UploadQueue } = fixture().load("src/sftp/transfers.ts");
+  const calls = [];
+  const q = new UploadQueue(async (id, path) => {
+    calls.push(id);
+    if (id === "old") throw Error("disconnected");
+  });
+  q.enqueue("old", "target", "/", [file("first"), file("second")], {
+    recoveryId: "r",
+  });
+  q.togglePause();
+  await tick();
+  assert.deepEqual(calls, ["old"]);
+  const id = q.getSnapshot()[0].id;
+  const session = {
+    id: "new",
+    target: "target",
+    hasFiles: true,
+    state: "active",
+    recoveryId: "r",
+  };
+  for (const change of [
+    { recoveryId: "other" },
+    { target: "other" },
+    { state: "closed" },
+    { hasFiles: false },
+  ]) {
+    q.retry(id, { ...session, ...change });
+    assert.equal(q.getSnapshot()[0].status, "failed");
+  }
+  q.togglePause();
+  await tick();
+  q.retry(id, session);
+  await tick();
+  assert.deepEqual(calls, ["old", "old", "new"]);
+  assert.equal(q.getSnapshot()[0].status, "completed");
+});

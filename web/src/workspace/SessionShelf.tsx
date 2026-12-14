@@ -8,10 +8,12 @@ export function SessionShelf({
   onClose,
   autoResume,
   onAutoResume,
+  onRestore,
 }: {
   onClose: () => void;
   autoResume?: boolean;
   onAutoResume?(checked: boolean): void;
+  onRestore?(): void;
 }) {
   const {
     sessions,
@@ -60,6 +62,14 @@ export function SessionShelf({
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-3 space-y-2">
+        {onRestore && recoveries.length > 0 && (
+          <button
+            className="button-secondary w-full text-xs"
+            onClick={onRestore}
+          >
+            恢复工作区
+          </button>
+        )}
         {onAutoResume && (
           <label className="block rounded-lg border border-slate-700 p-3 text-sm">
             <input

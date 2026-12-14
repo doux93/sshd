@@ -79,7 +79,12 @@ export function ConnectionTree() {
     return (
       <div
         key={n.id}
-        className={`group flex items-center rounded-lg py-1 pr-1 ${st.focusedNodeId === n.id ? "bg-sky-950/60" : "hover:bg-slate-800/60"}`}
+        data-current={
+          !isFolder &&
+          (st.sessions.find((s) => s.id === st.activeId)?.nodeId === n.id ||
+            (!st.activeId && st.focusedNodeId === n.id))
+        }
+        className={`host-row group flex items-center rounded-lg py-1 pr-1 ${st.focusedNodeId === n.id ? "bg-sky-950/60" : "hover:bg-slate-800/60"}`}
         style={{ paddingLeft: 8 + depth * 12 }}
       >
         <button
@@ -91,25 +96,35 @@ export function ConnectionTree() {
                 x.has(n.id) ? x.delete(n.id) : x.add(n.id);
                 return x;
               });
-            else st.focusNode(n.id);
+            else {
+              st.focusNode(n.id);
+              const session = st.sessions.find(
+                (s) => s.nodeId === n.id && s.state === "active",
+              );
+              if (session) st.setActive(session.id);
+            }
           }}
           onDoubleClick={() => {
-            if (!isFolder) void st.connectNode(n.id);
+            if (!isFolder && !live) void st.connectNode(n.id);
           }}
           title={
             isFolder
               ? n.name
-              : `${n.config.user ?? ""}@${n.config.host ?? ""} · 双击连接`
+              : `${n.config.user ?? ""}@${n.config.host ?? ""} · ${live ? "点击切换，更多菜单可新建连接" : "双击连接"}`
           }
         >
-          <span className={live ? "text-emerald-400" : "text-slate-500"}>
+          <span className={`host-symbol ${live ? "online" : ""}`}>
             <Icon name={isFolder ? "folder" : "server"} size={16} />
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm">{n.name}</span>
             {!isFolder && (
               <span className="block truncate text-[11px] text-slate-500">
+                {n.config.user && `${n.config.user}@`}
                 {n.config.host}
+                {n.config.port && n.config.port !== 22
+                  ? `:${n.config.port}`
+                  : ""}
               </span>
             )}
           </span>
@@ -154,7 +169,7 @@ export function ConnectionTree() {
                 className="tree-menu-item"
                 onClick={() => st.connectNode(n.id)}
               >
-                连接主机
+                {live ? "再开一个连接" : "连接主机"}
               </button>
             )}
             <button
@@ -223,7 +238,7 @@ export function ConnectionTree() {
             </button>
           )}
         </label>
-        <div className="mt-3 mb-2 flex gap-1">
+        <div className="host-filter mt-3 mb-2 flex gap-1">
           {(
             [
               ["all", "全部"],
@@ -232,6 +247,7 @@ export function ConnectionTree() {
             ] as const
           ).map(([value, label]) => (
             <button
+              aria-pressed={mode === value}
               key={value}
               className={`toolbar-button flex-1 ${mode === value ? "selected" : ""}`}
               onClick={() => setMode(value)}
@@ -257,8 +273,8 @@ export function ConnectionTree() {
         ) : st.nodes.length ? (
           tree()
         ) : (
-          <div className="empty-copy">
-            还没有保存的主机。
+          <div className="empty-copy host-empty">
+            已有 OpenSSH 配置？
             <button
               className="mt-4 button-secondary w-full text-xs"
               onClick={importConfig}
@@ -266,7 +282,7 @@ export function ConnectionTree() {
               从 SSH 配置导入
             </button>
             <p className="mt-2 text-[11px]">
-              读取运行 sshx 的机器上的 ~/.ssh/config
+              从工作台所在电脑读取 ~/.ssh/config
             </p>
           </div>
         )}

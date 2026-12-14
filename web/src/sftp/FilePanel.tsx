@@ -1,14 +1,26 @@
 // SFTP file panel. Follows the terminal's directory (OSC 7) when
 // "跟随终端" is on — the FinalShell behaviour, done with real shell
 // integration instead of guesswork.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type FileEntry } from "../api/client";
 import { useAppStore } from "../store";
 import { uploadQueue, useTransfers, isPending } from "./transfers";
 import { Icon } from "../components/Icon";
 
+import { Modal } from "../components/Modal";
+import { folderPaths, validSegment } from "./folders";
 import { formatSize } from "./formatSize";
 
+// Keep paths in memory only. A recovered terminal can reuse its last directory.
+const recent = new Map<string, { path: string; follow: boolean }>();
+const modified = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+type SortKey = "name" | "size" | "modTime";
 function parentOf(p: string): string {
   const trimmed = p.replace(/\/+$/, "");
   const idx = trimmed.lastIndexOf("/");
@@ -33,6 +45,20 @@ export function FilePanel({
   const target = useAppStore(
     (s) => s.sessions.find((x) => x.id === sessionId)?.target ?? sessionId,
   );
+  const recoveryId = useAppStore(
+    (s) => s.sessions.find((x) => x.id === sessionId)?.recoveryId,
+  );
+  const key = JSON.stringify([target, recoveryId || sessionId]);
+  const [initial] = useState(() => recent.get(key));
+  const [folder, setFolder] = useState<{
+    files: File[];
+    name: string;
+    path: string;
+  } | null>(null);
+  const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({
+    key: "name",
+    ascending: true,
+  });
   const completed = jobs
     .filter((j) => j.sessionId === sessionId && j.status === "completed")
     .map((j) => j.id)
@@ -56,7 +82,13 @@ export function FilePanel({
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const currentPath = useRef(".");
-  const [follow, setFollow] = useState(true);
+  const [follow, setFollow] = useState(initial?.follow ?? true);
+  useEffect(() => {
+    if (!ready) return;
+    recent.delete(key);
+    recent.set(key, { path, follow });
+    if (recent.size > 50) recent.delete(recent.keys().next().value!);
+  }, [key, ready, path, follow]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(
@@ -67,23 +99,12 @@ export function FilePanel({
       try {
         const res = await api.listFiles(sessionId, target);
         if (current !== generation.current) return;
+        if (currentPath.current !== res.path) setFilter("");
         currentPath.current = res.path;
         setPath(res.path);
         setReady(true);
-        setFilter("");
         setDraftPath(res.path);
-        // Directories first, then case-insensitive by name.
-        setEntries(
-          res.entries.sort((a, b) =>
-            a.isDir !== b.isDir
-              ? a.isDir
-                ? -1
-                : 1
-              : a.name.localeCompare(b.name, undefined, {
-                  sensitivity: "base",
-                }),
-          ),
-        );
+        setEntries(res.entries);
       } catch (err) {
         if (current === generation.current) {
           setLoadError(
@@ -100,14 +121,17 @@ export function FilePanel({
 
   // Initial listing (remote home directory).
   useEffect(() => {
-    load(".");
+    load(initial?.path ?? ".");
     return () => {
       generation.current++;
     };
   }, [load]);
+  const lastCompleted = useRef(completed);
   useEffect(() => {
-    if (completed) void load(path);
-  }, [completed]);
+    if (completed && lastCompleted.current !== completed)
+      void load(currentPath.current);
+    lastCompleted.current = completed;
+  }, [completed, load]);
 
   const lastSave = useRef(saved);
   useEffect(() => {
@@ -121,13 +145,34 @@ export function FilePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalCwd, follow]);
 
-  const doUpload = (files: FileList | null) => {
+  function choose(directory: boolean) {
+    const input = fileInputRef.current;
+    if (!input) return;
+    if (directory && !("webkitdirectory" in input)) {
+      setLoadError("请使用支持文件夹选择的浏览器。");
+      return;
+    }
+    input.webkitdirectory = directory;
+    input.click();
+  }
+  const doUpload = (files: FileList | null, directory = false) => {
     if (!files?.length) return;
     if (loading || !ready) {
       setLoadError("请等待目录加载成功后再上传。");
       return;
     }
     const list = Array.from(files);
+    if (directory) {
+      try {
+        if (list.length > 100)
+          throw new Error("文件夹超过 100 个文件，请分批选择子目录。");
+        const name = folderPaths(list)[0].split("/")[0];
+        setFolder({ files: list, name, path });
+      } catch (e) {
+        setLoadError(e instanceof Error ? e.message : String(e));
+      }
+      return;
+    }
     const existing = list.filter((f) => entries.some((e) => e.name === f.name));
     if (
       existing.length &&
@@ -137,7 +182,7 @@ export function FilePanel({
     )
       return;
     try {
-      uploadQueue.enqueue(sessionId, target, path, list);
+      uploadQueue.enqueue(sessionId, target, path, list, { recoveryId });
       onTransfers?.();
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
@@ -187,9 +232,59 @@ export function FilePanel({
     }
   };
 
-  const visible = entries.filter((entry) =>
-    entry.name.toLocaleLowerCase().includes(filter.toLocaleLowerCase()),
-  );
+  const visible = useMemo(() => {
+    const query = filter.toLocaleLowerCase();
+    return entries
+      .filter((entry) => entry.name.toLocaleLowerCase().includes(query))
+      .sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        const byName = a.name.localeCompare(b.name, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+        const order =
+          sort.key === "name" ? byName : a[sort.key] - b[sort.key] || byName;
+        return sort.ascending ? order : -order;
+      });
+  }, [entries, filter, sort]);
+  function heading(key: SortKey, label: string) {
+    const selected = sort.key === key;
+    return (
+      <th
+        className={key === "modTime" ? "file-time" : ""}
+        aria-sort={
+          selected ? (sort.ascending ? "ascending" : "descending") : "none"
+        }
+      >
+        <button
+          aria-label={label}
+          title={`按${label}排序`}
+          onClick={() =>
+            setSort({
+              key,
+              ascending: selected ? !sort.ascending : key === "name",
+            })
+          }
+        >
+          {label}
+          <span aria-hidden="true">
+            {selected ? (sort.ascending ? " ↑" : " ↓") : ""}
+          </span>
+        </button>
+      </th>
+    );
+  }
+  const folderError = folder
+    ? !validSegment(folder.name)
+      ? "请输入有效的目录名称"
+      : folder.path !== path
+        ? "当前目录已变化，请重新选择"
+        : entries.some((e) => e.name === folder.name)
+          ? "已存在同名文件或目录，请换个名称"
+          : jobs.filter((j) => j.file).length + folder.files.length > 100
+            ? "队列将超过 100 个文件，请先清理已结束的任务"
+            : ""
+    : "";
   return (
     <section
       aria-label="远端文件"
@@ -213,6 +308,14 @@ export function FilePanel({
         event.preventDefault();
         dragDepth.current = 0;
         setDragging(false);
+        if (
+          Array.from(event.dataTransfer.items).some(
+            (item) => item.webkitGetAsEntry?.()?.isDirectory,
+          )
+        ) {
+          setLoadError("请点击「上传文件夹」以保留目录结构。");
+          return;
+        }
         doUpload(event.dataTransfer.files);
       }}
     >
@@ -229,6 +332,15 @@ export function FilePanel({
             size={16}
             style={{ transform: "rotate(-90deg)" }}
           />
+        </button>
+        <button
+          className="icon-button file-home"
+          title="返回主目录"
+          aria-label="返回主目录"
+          disabled={loading}
+          onClick={() => load(".")}
+        >
+          <Icon name="home" size={16} />
         </button>
         <form
           className="min-w-0 flex-1"
@@ -262,17 +374,27 @@ export function FilePanel({
           disabled={loading || !ready}
           onClick={mkdir}
         >
-          <Icon name="folder" size={16} />
+          <Icon name="folderPlus" size={16} />
         </button>
         <button
           className="toolbar-button"
           aria-label="上传文件"
           title="上传文件，也可拖入此区域"
           disabled={loading || !ready}
-          onClick={() => fileInputRef.current?.click()}
+          onClick={() => choose(false)}
         >
           <Icon name="upload" size={16} />
           <span className="file-action-label">上传</span>
+        </button>
+        <button
+          className="toolbar-button"
+          title="上传文件夹，保留目录结构"
+          aria-label="上传文件夹"
+          disabled={loading || !ready}
+          onClick={() => choose(true)}
+        >
+          <Icon name="folderUp" size={16} />
+          <span className="file-action-label">上传文件夹</span>
         </button>
         {onClose && (
           <button
@@ -290,7 +412,8 @@ export function FilePanel({
           multiple
           hidden
           onChange={(event) => {
-            doUpload(event.target.files);
+            doUpload(event.target.files, event.target.webkitdirectory);
+            event.target.webkitdirectory = false;
             event.target.value = "";
           }}
         />
@@ -359,8 +482,9 @@ export function FilePanel({
           <table className="file-table">
             <thead>
               <tr>
-                <th>名称</th>
-                <th className="text-right">大小</th>
+                {heading("name", "名称")}
+                {heading("size", "大小")}
+                {heading("modTime", "修改时间")}
                 <th className="file-mode">权限</th>
                 <th>
                   <span className="sr-only">操作</span>
@@ -404,6 +528,12 @@ export function FilePanel({
                   <td className="whitespace-nowrap text-right text-slate-400">
                     {entry.isDir ? "—" : formatSize(entry.size)}
                   </td>
+                  <td
+                    className="file-time text-slate-400"
+                    title={new Date(entry.modTime).toLocaleString()}
+                  >
+                    {entry.modTime ? modified.format(entry.modTime) : "—"}
+                  </td>
                   <td className="file-mode font-mono text-slate-400">
                     {entry.mode}
                   </td>
@@ -419,7 +549,7 @@ export function FilePanel({
                             onEdit(`${path.replace(/\/+$/, "")}/${entry.name}`)
                           }
                         >
-                          Aa
+                          <Icon name="edit" size={15} />
                         </button>
                       )}
                       <button
@@ -429,7 +559,7 @@ export function FilePanel({
                         disabled={loading}
                         onClick={() => rename(entry)}
                       >
-                        <Icon name="edit" size={15} />
+                        <Icon name="rename" size={15} />
                       </button>
                       <button
                         className="icon-button hover:!text-rose-300"
@@ -448,6 +578,75 @@ export function FilePanel({
           </table>
         )}
       </div>
+      {folder && (
+        <Modal labelledBy="folder-title" onClose={() => setFolder(null)}>
+          <div className="modal-heading">
+            <div>
+              <h2 id="folder-title">上传文件夹</h2>
+              <p>
+                共 {folder.files.length} 个文件 ·{" "}
+                {formatSize(folder.files.reduce((n, f) => n + f.size, 0))} ·
+                保留子目录，跳过空目录
+              </p>
+            </div>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (folderError || loading) return;
+              try {
+                uploadQueue.enqueue(
+                  sessionId,
+                  target,
+                  folder.path,
+                  folder.files,
+                  { folderName: folder.name, recoveryId },
+                );
+                setFolder(null);
+                onTransfers?.();
+              } catch (e) {
+                setFolder(null);
+                setError(e instanceof Error ? e.message : String(e));
+              }
+            }}
+          >
+            <p className="mb-3 break-all rounded-lg bg-slate-800 p-3 font-mono text-xs">
+              {target} · {folder.path}
+            </p>
+            <label className="block text-sm">
+              新目录名称
+              <input
+                className="file-path mt-2"
+                data-autofocus
+                value={folder.name}
+                onChange={(e) => setFolder({ ...folder, name: e.target.value })}
+              />
+            </label>
+            <p
+              role="status"
+              className={`mt-2 text-xs ${folderError ? "text-amber-300" : "text-slate-400"}`}
+            >
+              {folderError ||
+                "仅创建新目录，不合并或覆盖。取消后，已上传的文件仍会保留。"}
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={() => setFolder(null)}
+              >
+                取消
+              </button>
+              <button
+                className="button-primary"
+                disabled={!!folderError || loading}
+              >
+                开始上传
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
       {dragging && (
         <div className="file-drop-hint" aria-hidden="true">
           <Icon name="upload" size={24} />

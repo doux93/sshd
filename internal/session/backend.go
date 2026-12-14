@@ -80,6 +80,11 @@ type FileClient interface {
 	RealPath(path string) (string, error) // resolve "." , "~" , symlinks
 }
 
+// NewFileClient publishes a new file without replacing an existing entry.
+type NewFileClient interface {
+	WriteNew(ctx context.Context, path string, src io.Reader) (int64, error)
+}
+
 // AtomicFileClient writes to a temporary sibling and commits by rename. On
 // interrupted upload or unsupported replacement the previous file is preserved.
 type AtomicFileClient interface {

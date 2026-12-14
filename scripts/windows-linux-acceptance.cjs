@@ -179,9 +179,10 @@ printf '%s' "$port"
       const finish = ready => { socket.destroy(); resolveReady(ready); };
       socket.setTimeout(1000);
       socket.once('error', () => finish(false));
+      socket.once('close', () => resolveReady(false));
       socket.once('timeout', () => finish(false));
       socket.on('data', chunk => { banner += chunk; if (banner.startsWith('SSH-')) finish(true); });
-    }), 'WSL OpenSSH endpoint not reachable from Windows', 20000);
+    }), 'WSL OpenSSH endpoint not reachable from Windows', 40000);
 
     proxy = net.createServer(client => {
       const upstream = net.connect(linuxPort, '127.0.0.1');
@@ -214,6 +215,7 @@ printf '%s' "$port"
     // Releases through v0.3.2 predate the tray, editor and automatic recovery.
     const [major, minor, patch] = packageVersion.split('-')[0].split('.').map(Number);
     const dailyFeatures = !process.env.RELEASE_TAG || major > 0 || minor > 3 || (minor === 3 && patch >= 3);
+    const workspaceFeatures = dailyFeatures && packageVersion !== '0.3.3-beta.1';
     if (dailyFeatures) {
       // The isolated sshd is both the gateway and the endpoint on its own loopback.
       const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
@@ -313,9 +315,34 @@ printf '%s' "$port"
       await input.press('Control+s');
       await expect(editor.getByRole('alert')).toContainText('未覆盖');
       await expect(input).toHaveValue('unsaved');
+      if (workspaceFeatures) {
+        await expect(editor.getByLabel('远端当前内容')).toHaveValue('external');
+        const draft = page.waitForEvent('download');
+        await editor.getByRole('button', { name: '下载草稿' }).click();
+        assert.equal(fs.readFileSync(await (await draft).path(), 'utf8'), 'unsaved');
+        check('Conflict comparison displays the external version and exports the original draft');
+      }
       assert.equal(await (await api('/files/download' + query(textPath))).text(), 'external');
       page.once('dialog', dialog => dialog.accept());
       await editor.getByRole('button', { name: '关闭', exact: true }).click();
+      if (workspaceFeatures) {
+        const folder = join(local, '文件夹 样本');
+        fs.mkdirSync(join(folder, '子目录'), { recursive: true });
+        fs.writeFileSync(join(folder, '子目录', '配置.txt'), 'nested');
+        const picker = page.waitForEvent('filechooser');
+        await page.getByRole('button', { name: '上传文件夹', exact: true }).click();
+        await (await picker).setFiles(folder);
+        const form = page.getByRole('dialog', { name: '上传文件夹' });
+        await expect(form.getByLabel('新目录名称')).toHaveValue('文件夹 样本');
+        await form.getByRole('button', { name: '开始上传' }).click();
+        const row = page.getByRole('article').filter({ hasText: '子目录/配置.txt' });
+        await expect(row.getByText('已完成', { exact: true })).toBeVisible();
+        const nested = '/home/' + user + '/文件夹 样本/子目录/配置.txt';
+        await ok('/files/upload' + query(nested) + '&createOnly=1', { method: 'POST', body: 'duplicate' }, 409);
+        assert.equal(await (await api('/files/download' + query(nested))).text(), 'nested');
+        await page.getByRole('button', { name: '收起上传队列' }).click();
+        check('Windows folder selection preserves nested Chinese paths and refuses duplicate files');
+      }
       await page.getByRole('button', { name: '会话库', exact: true }).click();
       await page.getByLabel('断线后自动恢复保活终端').check();
       await page.getByRole('button', { name: '收起会话库' }).click();
@@ -357,7 +384,21 @@ printf '%s' "$port"
     const saved = (await json('/nodes')).find(n => n.id === node.id);
     assert.equal(saved.config.hasPassword, true);
     assert.equal((await json('/recovery')).length, 1);
-    session = await json('/recovery/' + session.recoveryId + '/resume', { method: 'POST', data: {} }, 201);
+    if (workspaceFeatures) {
+      const recoveryId = session.recoveryId;
+      await page.goto(url.href);
+      await page.getByRole('button', { name: '恢复工作区', exact: true }).click();
+      const restore = page.getByRole('dialog', { name: '恢复工作区' });
+      await restore.getByRole('checkbox', { name: '恢复 ' + node.name }).check();
+      await restore.getByRole('button', { name: /恢复所选/ }).click();
+      await expect(restore).toBeHidden({ timeout: 30000 });
+      await expect(page.getByRole('tab', { name: node.name, exact: true })).toBeVisible();
+      session = (await json('/sessions')).find(s => s.state === 'active' && s.recoveryId === recoveryId);
+      assert.ok(session);
+      check('Workspace selection in the restarted Windows browser recovers the expected terminal');
+    } else {
+      session = await json('/recovery/' + session.recoveryId + '/resume', { method: 'POST', data: {} }, 201);
+    }
     terminal = await attach(session.id);
     assert.deepEqual(await measure(terminal, 'RESTART'), original);
     check('Force-killed Windows executable restarts on same database and retrieves saved credential; original Linux shell/job survive');

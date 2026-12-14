@@ -14,7 +14,7 @@
 
 ## 工作台怎么用
 
-[v0.3.3-beta.1 测试版](https://github.com/doux93/sshd/releases/tag/v0.3.3-beta.1) 的 Windows 本地模式默认启用托盘，右键可重新打开或退出，`--tray=false` 可关闭托盘。新增逐跳连接诊断、导入预览去重、跳板机删除保护、可选的 tmux 断线自动恢复和 SFTP 文本编辑。操作方法与限制见[快速开始](docs/QUICKSTART.md)。
+[v0.3.3-beta.2 测试版](https://github.com/doux93/sshd/releases/tag/v0.3.3-beta.2) 改进了深浅色工作台和小窗口布局，支持恢复一组 tmux 标签、确认多行粘贴、上传文件夹及对照远端版本。Windows 本地模式默认启用托盘，右键可重新打开或退出，`--tray=false` 可关闭托盘。操作方法与界面截图见[快速开始](docs/QUICKSTART.md)。
 
 需要跨工作台重启保留任务时，在主机高级设置开启“终端保活与恢复（tmux）”。远端需预装 tmux，默认关闭；恢复、断开保留、结束和忘记记录的区别见 [终端恢复指南](docs/TERMINAL_RECOVERY.md)。
 

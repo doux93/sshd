@@ -25,6 +25,18 @@ export function watchDisconnects(
     function schedule(index: number) {
       const timer = setTimeout(async () => {
         if (signal.aborted) return;
+        // A sleeping Windows laptop often wakes up before the network does.
+        // Do not count offline time as a failed SSH attempt.
+        if (navigator.onLine === false) {
+          window.addEventListener(
+            "online",
+            () => {
+              if (!signal.aborted) schedule(index);
+            },
+            { once: true, signal },
+          );
+          return;
+        }
         try {
           const result = await api.resumeRecovery(
             id,
@@ -110,6 +122,16 @@ export function watchDisconnects(
 
 export function useAutoResume(enabled: boolean) {
   const [pending, setPending] = useState(0);
+  const [offline, setOffline] = useState(navigator.onLine === false);
+  useEffect(() => {
+    const sync = () => setOffline(!navigator.onLine);
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
   const cancel = useRef<() => void>(() => {});
   useEffect(() => {
     if (!enabled) return;
@@ -117,5 +139,5 @@ export function useAutoResume(enabled: boolean) {
     cancel.current = watcher.cancelAll;
     return watcher.stop;
   }, [enabled]);
-  return { pending, cancel: () => cancel.current() };
+  return { pending, offline, cancel: () => cancel.current() };
 }

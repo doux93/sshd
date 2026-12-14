@@ -14,20 +14,30 @@ import (
 )
 
 func (s *sftpClient) WriteAtomic(ctx context.Context, p string, src io.Reader) (n int64, err error) {
-	return s.writeAtomic(ctx, p, src, nil)
+	return s.writeAtomic(ctx, p, src, false, nil)
+}
+
+func (s *sftpClient) WriteNew(ctx context.Context, p string, src io.Reader) (int64, error) {
+	return s.writeAtomic(ctx, p, src, true, nil)
 }
 
 // Only one commit may be in progress for a given destination in this
 // process. Independent remote writers are still subject to SFTP races.
 var committing sync.Map
 
-func (s *sftpClient) writeAtomic(ctx context.Context, p string, src io.Reader, check func(string) error) (n int64, err error) {
+func (s *sftpClient) writeAtomic(ctx context.Context, p string, src io.Reader, createOnly bool, check func(string) error) (n int64, err error) {
 	dst, err := s.resolveMutationPath(p)
 	if err != nil {
 		return 0, err
 	}
+	if createOnly && (!path.IsAbs(p) || dst != path.Clean(p)) {
+		return 0, fmt.Errorf("目标目录路径已变化，请刷新后重试")
+	}
 	mode := os.FileMode(0600)
 	if fi, statErr := s.client.Lstat(dst); statErr == nil {
+		if createOnly {
+			return 0, fmt.Errorf("文件已存在，未覆盖 %q: %w", p, os.ErrExist)
+		}
 		if !fi.Mode().IsRegular() {
 			return 0, fmt.Errorf("refusing to replace non-regular file %q", p)
 		}
@@ -76,6 +86,19 @@ func (s *sftpClient) writeAtomic(ctx context.Context, p string, src io.Reader, c
 		if err = ctx.Err(); err != nil {
 			return n, err
 		}
+	}
+	if createOnly {
+		// SFTP v3 RENAME must fail if the destination exists. The POSIX
+		// extension, in contrast, would replace a concurrent writer's file.
+		if _, e := s.client.Lstat(dst); e == nil {
+			return n, os.ErrExist
+		} else if !os.IsNotExist(e) {
+			return n, e
+		}
+		if err = ctx.Err(); err != nil {
+			return n, err
+		}
+		return n, s.client.Rename(tmp, dst)
 	}
 	if _, ok := s.client.HasExtension("posix-rename@openssh.com"); ok {
 		err = s.client.PosixRename(tmp, dst)

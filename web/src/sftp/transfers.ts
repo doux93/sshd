@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { api } from "../api/client";
+import { folderPaths, prepareFolders, type FolderBatch } from "./folders";
+import { api, type SessionInfo } from "../api/client";
 export type TransferStatus =
   | "queued"
   | "uploading"
@@ -18,6 +19,8 @@ export interface Transfer {
   status: TransferStatus;
   error: string;
   file: File | null;
+  folder?: FolderBatch;
+  recoveryId?: string;
 }
 type Upload = (
   session: string,
@@ -25,12 +28,23 @@ type Upload = (
   file: File,
   progress: (loaded: number, total: number) => void,
   signal: AbortSignal,
+  createOnly?: boolean,
 ) => Promise<void>;
 export class UploadQueue {
   private jobs: Transfer[] = [];
   private listeners = new Set<() => void>();
   private controller: AbortController | null = null;
   private running = false;
+  private paused = false;
+  get isPaused() {
+    return this.paused;
+  }
+  togglePause() {
+    this.paused = !this.paused;
+    this.jobs = [...this.jobs];
+    this.emit();
+    if (!this.paused) void this.pump();
+  }
   private activeId: string | null = null;
   constructor(private upload: Upload) {}
   getSnapshot = () => this.jobs;
@@ -47,18 +61,33 @@ export class UploadQueue {
   private emit() {
     for (const fn of this.listeners) fn();
   }
-  enqueue(sessionId: string, target: string, directory: string, files: File[]) {
+  enqueue(
+    sessionId: string,
+    target: string,
+    directory: string,
+    files: File[],
+    options: { folderName?: string; recoveryId?: string } = {},
+  ) {
     if (this.jobs.filter((j) => j.file).length + files.length > 100)
       throw new Error("上传队列最多保留 100 个文件，请先清理已结束的任务。");
     const base = directory.replace(/\/+$/, "");
+    const paths =
+      options.folderName !== undefined
+        ? folderPaths(files, options.folderName)
+        : null;
+    const folder: FolderBatch | undefined = paths
+      ? { base, created: new Set(), failed: new Set() }
+      : undefined;
     this.jobs = [
       ...this.jobs,
-      ...files.map((file) => ({
+      ...files.map((file, i) => ({
+        recoveryId: options.recoveryId,
+        folder,
         id: crypto.randomUUID(),
         sessionId,
         target,
-        path: `${base}/${file.name}`,
-        name: file.name,
+        path: `${base}/${paths?.[i] ?? file.name}`,
+        name: paths?.[i] ?? file.name,
         size: file.size,
         loaded: 0,
         status: "queued" as const,
@@ -78,7 +107,7 @@ export class UploadQueue {
     });
     if (id === this.activeId) this.controller?.abort();
   }
-  retry(id: string) {
+  retry(id: string, replacement?: SessionInfo) {
     const job = this.jobs.find((j) => j.id === id);
     if (
       !job?.file ||
@@ -86,7 +115,22 @@ export class UploadQueue {
       id === this.activeId
     )
       return;
-    this.update(id, { status: "queued", loaded: 0, error: "" });
+    if (
+      replacement &&
+      (!job.recoveryId ||
+        job.recoveryId !== replacement.recoveryId ||
+        job.target !== replacement.target ||
+        replacement.state !== "active" ||
+        !replacement.hasFiles)
+    )
+      return;
+    job.folder?.failed.clear();
+    this.update(id, {
+      sessionId: replacement?.id ?? job.sessionId,
+      status: "queued",
+      loaded: 0,
+      error: "",
+    });
     void this.pump();
   }
   clearFinished() {
@@ -95,13 +139,14 @@ export class UploadQueue {
         ["queued", "uploading", "saving"].includes(j.status) ||
         j.id === this.activeId,
     );
+    if (!this.jobs.length) this.paused = false;
     this.emit();
   }
   private async pump() {
     if (this.running) return;
     this.running = true;
     try {
-      for (;;) {
+      while (!this.paused) {
         const job = this.jobs.find((j) => j.status === "queued" && j.file);
         if (!job) break;
         this.activeId = job.id;
@@ -109,6 +154,13 @@ export class UploadQueue {
         this.controller = controller;
         this.update(job.id, { status: "uploading" });
         try {
+          if (job.folder)
+            await prepareFolders(
+              job.folder,
+              job.name,
+              (path) => api.mkdir(job.sessionId, path),
+              controller.signal,
+            );
           await this.upload(
             job.sessionId,
             job.path,
@@ -121,6 +173,7 @@ export class UploadQueue {
                 });
             },
             controller.signal,
+            !!job.folder,
           );
           if (!controller.signal.aborted)
             this.update(job.id, {
@@ -146,8 +199,8 @@ export class UploadQueue {
   }
 }
 export const uploadQueue = new UploadQueue(
-  (session, path, file, progress, signal) =>
-    api.uploadFile(session, path, file, progress, signal),
+  (session, path, file, progress, signal, createOnly) =>
+    api.uploadFile(session, path, file, progress, signal, createOnly),
 );
 export function useTransfers() {
   return useSyncExternalStore(uploadQueue.subscribe, uploadQueue.getSnapshot);

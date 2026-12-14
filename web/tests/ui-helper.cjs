@@ -65,6 +65,6 @@ function fixture(storage = new Map()) {
     );
     return mod.exports;
   }
-  return { load, storage };
+  return { load, storage, ctx };
 }
 module.exports = { fixture };
