@@ -268,3 +268,33 @@ func scanNode(r rowScanner) (*Node, error) {
 	n.UpdatedAt = time.UnixMilli(updated)
 	return &n, nil
 }
+
+// MoveConnections only edits tree membership. Updating complete node drafts here
+// could clobber concurrent edits to configuration or credential presence flags.
+func (s *Store) MoveConnections(ids []string, parent string) error {
+	if len(ids) == 0 || len(ids) > 500 {
+		return errors.New("请选择 1 到 500 台主机")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if parent != "" {
+		var kind string
+		if err := tx.QueryRow("SELECT kind FROM nodes WHERE id=?", parent).Scan(&kind); err != nil || kind != "folder" {
+			return errors.New("请选择有效的目标文件夹")
+		}
+	}
+	now := time.Now().UnixMilli()
+	for _, id := range ids {
+		res, err := tx.Exec("UPDATE nodes SET parent_id=?,updated_at=? WHERE id=? AND kind='connection'", parent, now, id)
+		if err != nil {
+			return err
+		}
+		if n, e := res.RowsAffected(); e != nil || n != 1 {
+			return errors.New("主机列表已变化，未移动，请刷新后重试")
+		}
+	}
+	return tx.Commit()
+}

@@ -28,6 +28,7 @@ import (
 
 type Server struct {
 	recoveryMu sync.Mutex
+	version    string
 	loginLimit loginLimiter
 	nodeMu     sync.Mutex
 	socketMu   sync.Mutex
@@ -77,6 +78,7 @@ type Server struct {
 // Deps carries the server's collaborators; all are required except UI
 // (nil = API-only, useful for tests and frontend dev via the Vite proxy).
 type Deps struct {
+	Version  string
 	Sessions *session.Manager
 	Authn    auth.Authenticator
 	Store    *store.Store
@@ -105,6 +107,7 @@ type Deps struct {
 // New assembles the HTTP server.
 func New(d Deps) *Server {
 	s := &Server{
+		version:     d.Version,
 		sessions:    d.Sessions,
 		authn:       d.Authn,
 		store:       d.Store,
@@ -267,6 +270,13 @@ func (s *Server) Handler() http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.authn.Middleware)
+		if s.passAuth == nil {
+			r.Post("/updates/check", s.handleUpdateCheck)
+		}
+		r.Get("/version", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, 200, map[string]string{"version": s.version})
+		})
 		r.Get("/sessions", s.handleListSessions)
 		r.Post("/sessions", s.handleCreateSession)
 		r.Delete("/sessions/{id}", s.handleCloseSession)
@@ -280,6 +290,7 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/alerts", s.handleListAlerts)
 		r.Post("/alerts/{id}/ack", s.handleAckAlert)
 		r.Post("/nodes", s.handleCreateNode)
+		r.Post("/nodes/move", s.handleMoveConnections)
 		r.Put("/nodes/{id}", s.handleUpdateNode)
 		r.Delete("/nodes/{id}", s.handleDeleteNode)
 		r.Post("/nodes/{id}/connect", s.handleConnectNode)
@@ -289,6 +300,8 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/files/text", s.handleText)
 		r.Put("/files/text", s.handleText)
 		r.Get("/files/download", s.handleFileDownload)
+		r.Get("/files/revision", s.handleUploadRevision)
+		r.Post("/files/archive", s.handleArchive)
 		r.Post("/files/upload", s.handleFileUpload)
 		r.Post("/files/mkdir", s.handleFileMkdir)
 		r.Post("/files/delete", s.handleFileDelete)

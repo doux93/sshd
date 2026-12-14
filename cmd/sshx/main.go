@@ -173,6 +173,7 @@ func main() {
 	}
 
 	srv := server.New(server.Deps{
+		Version:        version,
 		Sessions:       sessions,
 		Authn:          authn,
 		Store:          st,

@@ -4,7 +4,7 @@
 
 [Verify](https://github.com/doux93/sshd/actions/workflows/verify.yml) 在构建完成后调用 Windows 验收，用同一次运行的 `package-Windows` 分别连接 Ubuntu 22.04 和 24.04。两项都通过后，正式版本与编号测试版才进入发布步骤，发布使用同一次构建的 ZIP。也可以手动运行 [Windows to Linux acceptance](https://github.com/doux93/sshd/actions/workflows/windows-linux.yml)，下载指定 Release 复验。两条路径都会校验 SHA-256 和 VERSION，直接运行包内的 `sshx.exe`，并在结果中记录包来源和哈希。
 
-从 `v0.3.3-beta.1` 起，候选包和按标签复验都会额外检查两跳连接与跳板机删除保护、浏览器编辑与保存冲突、TCP 断开后自动恢复 tmux 标签，共 13 项。从 `v0.3.3-beta.2` 起，每套 Ubuntu 另检查冲突对照和草稿导出、含中文子目录的上传与同名文件保护、强制退出后从工作区选择恢复，共 16 项。旧版保留当时支持的检查。
+从 `v0.3.3-beta.1` 起，候选包和按标签复验都会额外检查两跳连接与跳板机删除保护、浏览器编辑与保存冲突、TCP 断开后自动恢复 tmux 标签，共 13 项。从 `v0.3.3-beta.2` 起，每套 Ubuntu 另检查冲突对照和草稿导出、含中文子目录的上传与同名文件保护、强制退出后从工作区选择恢复，共 16 项。从 `v0.3.3-beta.3` 起，每套 Ubuntu 共 19 项，新增同长度文件内容变化后拒绝重试覆盖、ZIP 载荷与中文文件名，以及 125%、150%、175% 三种 Chromium 设备缩放模拟。后者不覆盖实体显示器跨屏切换。旧版保留当时支持的检查。
 
 2026-11-17 的 [v0.3.2 正式包验收](https://github.com/doux93/sshd/actions/runs/43997156861)中，两个 Ubuntu 版本分别通过全部 10 个阶段。
 
@@ -42,7 +42,7 @@ v0.3.1 的 Ubuntu 22.04 / tmux 3.2a 回放修复仍保留；历史证据见 [0.3
 
 ## 复现
 
-在 Actions 中选择上述工作流，点击 Run workflow，填写已发布标签，例如 `v0.3.3-beta.2`（默认 `v0.3.2`）。脚本仅允许在临时 GitHub Windows runner 中执行，避免修改个人 WSL 环境。它会创建临时 Linux 用户并启动隔离 SSH 服务。
+在 Actions 中选择上述工作流，点击 Run workflow，填写已发布标签，例如 `v0.3.3-beta.3`（默认 `v0.3.2`）。脚本仅允许在临时 GitHub Windows runner 中执行，避免修改个人 WSL 环境。它会创建临时 Linux 用户并启动隔离 SSH 服务。
 
 ## Windows 10/11 桌面候选包验收
 
@@ -57,3 +57,16 @@ v0.3.1 的 Ubuntu 22.04 / tmux 3.2a 回放修复仍保留；历史证据见 [0.3
 | SFTP | 上传一个带中文和空格文件名的测试文件并下载，比对原件和下载件的 SHA-256。覆盖已有测试文件时中断传输，检查旧文件内容完整，再重试并核对新文件。 |
 
 记录每项的通过、失败或未测。失败时附版本、操作步骤和实际结果。长期运行另记起止时间、断线次数及恢复结果。
+
+## 多会话压力测试
+
+浏览器回归会用独立测试服务建立 20 个同时在线的 SSH 会话，检查每条通道的回显和清理。使用仓库测试夹具，只收发测试标记，不接入个人主机。
+
+需要延长测试时，先按 README 构建测试二进制并安装浏览器。在 PowerShell 中执行以下命令，示例使用 50 个会话运行 5 分钟。
+
+```powershell
+$env:SSHX_SOAK_SECONDS = '300'
+try { npm --prefix web run test:e2e -- --project=desktop session-load } finally { Remove-Item Env:SSHX_SOAK_SECONDS }
+```
+
+日志会输出轮数、收取字节和持续时间。短时测试不能证明长期内存稳定性。进行 24 小时测试时可将秒数设为 86400，另行记录工作台进程内存、句柄和 CPU 趋势。

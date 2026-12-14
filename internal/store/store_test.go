@@ -249,3 +249,33 @@ func TestJumpRouteAndSubtreeGuard(t *testing.T) {
 		t.Fatal("partial import")
 	}
 }
+
+func TestBatchMoveOnlyChangesParentAndRollsBack(t *testing.T) {
+	s := openTestStore(t)
+	dir := &Node{Kind: "folder", Name: "项目"}
+	a := &Node{Kind: "connection", Name: "A", Config: ConnConfig{Host: "test", HasPassword: true}}
+	b := &Node{Kind: "connection", Name: "B"}
+	for _, n := range []*Node{dir, a, b} {
+		if err := s.CreateNode(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"gone", dir.ID} {
+		if err := s.MoveConnections([]string{a.ID, id}, dir.ID); err == nil {
+			t.Fatal("expected rejection")
+		}
+		if v, e := s.GetNode(a.ID); e != nil || v.ParentID != "" {
+			t.Fatal("partial move")
+		}
+	}
+	if err := s.MoveConnections([]string{a.ID}, b.ID); err == nil {
+		t.Fatal("host cannot be destination")
+	}
+	if err := s.MoveConnections([]string{a.ID, b.ID}, dir.ID); err != nil {
+		t.Fatal(err)
+	}
+	v, e := s.GetNode(a.ID)
+	if e != nil || v.ParentID != dir.ID || !v.Config.HasPassword || v.Config.Host != "test" {
+		t.Fatal("config changed")
+	}
+}

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { SessionTabs } from "./workspace/SessionTabs";
+import { WorkbenchStatus } from "./workspace/WorkbenchStatus";
 import { useAppStore } from "./store";
 import { api, getMode } from "./api/client";
 import { wsClient, type ConnectionStatus } from "./ws/protocol";
@@ -70,7 +72,7 @@ function Workbench({
     boundedNumber(readPreference("layout.side", 256), 256, 200, 360),
   );
   const [files, setFiles] = useState(() =>
-    boundedNumber(readPreference("layout.files", 240), 240, 120, 500),
+    boundedNumber(readPreference("layout.files", 264), 264, 190, 500),
   );
   const [monitor, setMonitor] = useState(() =>
     boundedNumber(readPreference("layout.monitor", 200), 200, 160, 320),
@@ -197,7 +199,7 @@ function Workbench({
     <div className="flex h-dvh overflow-hidden bg-[var(--surface-base)] text-slate-100">
       <aside
         className="flex shrink-0 flex-col border-r border-slate-800 bg-[var(--surface-panel)]"
-        style={{ width: collapsed ? 52 : side }}
+        style={{ width: collapsed ? 52 : `min(${side}px, 34vw)` }}
       >
         <div className="brand-line">
           {!collapsed && (
@@ -299,6 +301,16 @@ function Workbench({
           <span className="ml-auto text-xs text-slate-500 hidden xl:inline">
             {getMode() === "remote" ? "远程工作台" : "本地工作台"}
           </span>
+          {st.closedViews.length > 0 && (
+            <button
+              className="toolbar-button"
+              title="恢复上次关闭的标签"
+              aria-label="恢复上次关闭的标签"
+              onClick={st.reopen}
+            >
+              <Icon name="restore" size={16} />
+            </button>
+          )}
           <ThemeToggle />
           <button
             className={`toolbar-button ${showCommands ? "selected" : ""}`}
@@ -346,45 +358,7 @@ function Workbench({
         </header>
         {open.length > 0 && (
           <div className="session-bar">
-            <div
-              className="session-tabs"
-              role="tablist"
-              aria-label="打开的会话"
-            >
-              {open.map((s, i) => (
-                <div
-                  key={s.id}
-                  data-selected={s.id === st.activeId}
-                  className={`session-tab flex shrink-0 items-center gap-1 rounded-t-lg border px-2 py-1 ${s.id === st.activeId ? "border-slate-600 border-b-transparent bg-[var(--terminal-bg)]" : "border-transparent text-slate-400"}`}
-                >
-                  <button
-                    role="tab"
-                    aria-selected={s.id === st.activeId}
-                    className="flex max-w-52 items-center gap-2 px-1 py-1 text-sm"
-                    title={`${s.target} · Alt+${i + 1}`}
-                    onClick={() => st.setActive(s.id)}
-                  >
-                    <span
-                      className={`status-dot ${s.state === "active" ? "bg-emerald-400" : "bg-slate-500"}`}
-                    />
-                    <span className="truncate">{s.label}</span>
-                  </button>
-                  <button
-                    className="icon-button !h-7 !w-7"
-                    onClick={() => st.closeView(s.id)}
-                    aria-label={`关闭视图 ${s.label}，保留 SSH 会话`}
-                    title="关闭视图，保留 SSH 会话"
-                  >
-                    <Icon name="close" size={13} />
-                  </button>
-                </div>
-              ))}
-              {open.length === 0 && (
-                <span className="px-3 pb-3 text-xs text-slate-500">
-                  当前没有打开的视图
-                </span>
-              )}
-            </div>
+            <SessionTabs open={open} />
             <div className="session-tools">
               <button
                 disabled={!active?.hasFiles}
@@ -415,7 +389,7 @@ function Workbench({
                     <ResizeHandle
                       axis="y"
                       value={files}
-                      min={120}
+                      min={190}
                       max={500}
                       reverse
                       onChange={setFiles}
@@ -462,7 +436,10 @@ function Workbench({
                 onChange={setMonitor}
                 label="监控面板宽度"
               />
-              <div className="shrink-0" style={{ width: monitor }}>
+              <div
+                className="shrink-0"
+                style={{ width: `min(${monitor}px, 24vw)` }}
+              >
                 <MonitorBar sessionId={active.id} />
               </div>
             </>
@@ -503,6 +480,12 @@ function Workbench({
             <TransferPanel onClose={() => setPanel(null)} />
           )}
         </main>
+        <WorkbenchStatus
+          status={status}
+          active={active}
+          pending={recovery.pending}
+          offline={recovery.offline}
+        />
       </div>
       {st.connecting && (
         <div

@@ -27,6 +27,7 @@ import {
 } from "./fontSize";
 import { api, type CommandSuggestion } from "../api/client";
 import { useTheme, terminalTheme } from "../workspace/theme";
+import { useContextMenu } from "../ContextMenu";
 import { CtrlKBar } from "../ai/CtrlKBar";
 import { matchesCommandShortcut } from "../ai/shortcut";
 
@@ -57,6 +58,7 @@ export const TerminalView = forwardRef<
   ref,
 ) {
   const theme = useTheme();
+  const menu = useContextMenu();
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -353,6 +355,7 @@ export const TerminalView = forwardRef<
 
   return (
     <div className="relative h-full w-full">
+      {menu.node}
       {paste && paste.id === sessionId && (
         <Modal
           kind="alertdialog"
@@ -410,6 +413,79 @@ export const TerminalView = forwardRef<
       />
       <div
         ref={containerRef}
+        onContextMenuCapture={(e) => {
+          if (mode === "passive" || e.shiftKey) return;
+          const term = termRef.current;
+          if (!term) return;
+          const selection = term.getSelection();
+          useAppStore.getState().setActive(sessionId);
+          menu.show(e, [
+            {
+              label: "复制选中内容",
+              disabled: !selection,
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(selection);
+                } catch {
+                  useAppStore
+                    .getState()
+                    .setError("无法复制，请检查剪贴板权限。");
+                }
+                term.focus();
+              },
+            },
+            {
+              label: "粘贴",
+              disabled: readOnly,
+              onClick: async () => {
+                try {
+                  const text = await navigator.clipboard.readText();
+                  const state = useAppStore.getState();
+                  if (
+                    !text ||
+                    termRef.current !== term ||
+                    state.activeId !== sessionId ||
+                    !state.sessions.some(
+                      (s) => s.id === sessionId && s.state === "active",
+                    )
+                  )
+                    return;
+                  if (/[\r\n\u2028\u2029]/u.test(text))
+                    setPaste({
+                      id: sessionId,
+                      text: text.replace(/\r\n?/g, "\n"),
+                    });
+                  else {
+                    term.focus();
+                    term.paste(text);
+                  }
+                } catch {
+                  useAppStore
+                    .getState()
+                    .setError("无法读取剪贴板，请用 Ctrl+V 粘贴。");
+                }
+              },
+            },
+            {
+              label: "全选终端内容",
+              onClick: () => {
+                term.focus();
+                term.selectAll();
+              },
+            },
+            { label: "搜索终端", onClick: openSearch },
+            {
+              label: "复制连接地址",
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(target);
+                } catch {
+                  useAppStore.getState().setError("无法复制连接地址。");
+                }
+              },
+            },
+          ]);
+        }}
         className={
           mode === "passive" ? "h-full w-full overflow-auto" : "h-full w-full"
         }

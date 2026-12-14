@@ -190,3 +190,50 @@ test("pause between files and allow retry only with the matching recovered termi
   assert.deepEqual(calls, ["old", "old", "new"]);
   assert.equal(q.getSnapshot()[0].status, "completed");
 });
+
+test("ordinary uploads default to create-only and keep the exact revision across retries", async () => {
+  const { UploadQueue } = fixture().load("src/sftp/transfers.ts");
+  const calls = [];
+  const q = new UploadQueue(async (...args) => {
+    calls.push([args[5], args[6]]);
+    throw Error("conflict");
+  });
+  q.enqueue("a", "host", "/dir", [file("exists"), file("new")], {
+    revisions: new Map([["exists", "expected"]]),
+  });
+  await tick();
+  q.retry(q.getSnapshot()[0].id);
+  await tick();
+  assert.deepEqual(calls, [
+    [false, "expected"],
+    [true, undefined],
+    [false, "expected"],
+  ]);
+});
+test("pin, reorder and reopen preserve background sessions and keyboard order", () => {
+  const f = fixture();
+  const { useAppStore: s } = f.load("src/store.ts");
+  const ids = ["a", "b", "c", "d"];
+  s.setState({
+    openIds: ids,
+    sessions: ids.map((id) => ({ id, state: "active" })),
+    activeId: "c",
+  });
+  const st = s.getState();
+  st.pinView("b");
+  st.moveView("c", "b");
+  st.closeView("b");
+  assert.deepEqual([...s.getState().openIds], ["b", "a", "c", "d"]);
+  st.moveView("d", "a");
+  assert.deepEqual([...s.getState().openIds], ["b", "d", "a", "c"]);
+  st.closeOthers("c");
+  assert.deepEqual([...s.getState().openIds], ["b", "c"]);
+  st.reopen();
+  st.reopen();
+  assert.equal(s.getState().closedViews.length, 0);
+  assert.equal(s.getState().sessions.length, 4);
+  assert.equal(new Set(s.getState().openIds).size, 4);
+  assert.deepEqual(JSON.parse(f.storage.get("sshx.views.v2")).ids, [
+    ...s.getState().openIds,
+  ]);
+});

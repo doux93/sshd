@@ -56,21 +56,22 @@ export function NodeDialog() {
   useEffect(() => {
     generation.current++;
     if (!editingNode) return;
-    const c = existing?.config;
-    setName(existing?.name ?? "");
+    const template = editingNode.template;
+    const c = existing?.config ?? template?.config;
+    setName(existing?.name ?? (template ? template.name + " 副本" : ""));
     setHost(c?.host ?? "");
     setPort(String(c?.port || 22));
     setUser(c?.user ?? "");
     setAuthType(c?.authType ?? "password");
     setPassword("");
     setPassphrase("");
-    setKeyPath(c?.keyPath ?? "");
+    setKeyPath(template ? "" : (c?.keyPath ?? ""));
     setJumpNodeId(c?.jumpNodeId ?? "");
     setProxy(c?.proxy ?? "");
     setPersistentTerminal(c?.persistentTerminal ?? false);
     setMonitor(c?.monitor?.enabled ?? false);
     setInterval(String(c?.monitor?.interval ?? 5));
-    setPolicy(c?.aiPolicy ?? "readonly");
+    setPolicy(template ? "readonly" : (c?.aiPolicy ?? "readonly"));
     setRules(c?.alerts ?? []);
     setAdvanced(false);
     setError("");
@@ -202,7 +203,9 @@ export function NodeDialog() {
             <p className="mt-1 text-xs text-slate-400">
               {isFolder
                 ? "整理保存的主机。"
-                : "先填写连接信息，高级选项可稍后调整。"}
+                : editingNode.template
+                  ? "已复制连接参数。请重新填写凭据或私钥路径，AI 权限已设为只读。"
+                  : "先填写连接信息，高级选项可稍后调整。"}
             </p>
           </div>
           <button
