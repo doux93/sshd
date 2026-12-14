@@ -81,7 +81,7 @@ func (s *sftpClient) SaveText(ctx context.Context, p, expected, content string, 
 			return result, fmt.Errorf("备份失败，未覆盖原文件: %w", err)
 		}
 	}
-	_, err = s.writeAtomic(ctx, p, strings.NewReader(content), func(dst string) error {
+	_, err = s.writeAtomic(ctx, p, strings.NewReader(content), false, func(dst string) error {
 		_, err := check(dst)
 		return err
 	})

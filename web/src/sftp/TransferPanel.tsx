@@ -1,8 +1,13 @@
+import { useAppStore } from "../store";
 import { formatSize } from "./formatSize";
 import { Icon } from "../components/Icon";
 import { uploadQueue, useTransfers, isPending } from "./transfers";
 export function TransferPanel({ onClose }: { onClose(): void }) {
   const jobs = useTransfers();
+  const sessions = useAppStore((s) => s.sessions);
+  const paused = uploadQueue.isPaused;
+  const count = jobs.filter(isPending).length;
+  const done = jobs.filter((j) => j.status === "completed").length;
   const label = {
     queued: "等待上传",
     uploading: "正在上传",
@@ -20,7 +25,9 @@ export function TransferPanel({ onClose }: { onClose(): void }) {
         <div>
           <strong>上传队列</strong>
           <p className="mt-1 text-xs text-slate-400">
-            切换会话或收起面板仍继续上传；有任务进行时，刷新或关闭网页会提醒。
+            {paused
+              ? "当前文件传完后暂停。点击继续可恢复排队任务。"
+              : "收起面板后继续上传。刷新或关闭网页将丢失队列。"}
           </p>
         </div>
         <button
@@ -32,7 +39,17 @@ export function TransferPanel({ onClose }: { onClose(): void }) {
         </button>
       </header>
       <div className="flex justify-between border-b border-slate-800 px-4 py-2 text-xs">
-        <span>{jobs.filter(isPending).length} 个进行中</span>
+        <span>
+          {done} / {jobs.length} 已完成
+        </span>
+        <button
+          className="inline-flex items-center gap-1 text-sky-300 disabled:opacity-40"
+          disabled={!count && !paused}
+          onClick={() => uploadQueue.togglePause()}
+        >
+          <Icon name={paused ? "play" : "pause"} size={14} />
+          {paused ? "继续队列" : "暂停队列"}
+        </button>
         <button
           className="text-sky-300"
           onClick={() => uploadQueue.clearFinished()}
@@ -46,66 +63,102 @@ export function TransferPanel({ onClose }: { onClose(): void }) {
             在文件面板选择或拖入文件。下载任务由浏览器管理。
           </p>
         )}
-        {jobs.map((job) => (
-          <article
-            key={job.id}
-            className="rounded-lg border border-slate-700 p-3"
-          >
-            <div className="flex items-center gap-2">
-              <strong className="min-w-0 flex-1 truncate text-sm">
-                {job.name}
-              </strong>
-              <span className="shrink-0 text-xs text-slate-400">
-                {label[job.status]}
-              </span>
-            </div>
-            <p
-              className="mt-2 truncate font-mono text-[11px] text-slate-400"
-              title={`${job.target}:${job.path}`}
+        {jobs.map((job) => {
+          const disconnected = !sessions.some(
+            (s) => s.id === job.sessionId && s.state === "active",
+          );
+          const replacement =
+            disconnected && job.recoveryId
+              ? sessions.find(
+                  (s) =>
+                    s.recoveryId === job.recoveryId &&
+                    s.target === job.target &&
+                    s.state === "active" &&
+                    s.hasFiles,
+                )
+              : undefined;
+          return (
+            <article
+              key={job.id}
+              className="rounded-lg border border-slate-700 p-3"
             >
-              {job.target} · {job.path}
-            </p>
-            <progress
-              aria-label={`上传进度 ${job.name}`}
-              className="mt-2 h-1.5 w-full accent-sky-500"
-              max={100}
-              value={
-                job.status === "completed"
-                  ? 100
-                  : job.size
-                    ? Math.min(100, (job.loaded / job.size) * 100)
-                    : 0
-              }
-            />
-            <div className="mt-2 flex justify-between text-xs text-slate-400">
-              <span>
-                {formatSize(job.loaded)} / {formatSize(job.size)}
-              </span>
-              {isPending(job) ? (
-                <button
-                  className="text-sky-300"
-                  onClick={() => uploadQueue.cancel(job.id)}
+              <div className="flex items-center gap-2">
+                <strong
+                  title={job.name}
+                  className="min-w-0 flex-1 truncate text-sm"
                 >
-                  取消上传
-                </button>
-              ) : (
-                ["failed", "cancelled"].includes(job.status) && (
+                  {job.name}
+                </strong>
+                <span
+                  className={`shrink-0 text-xs ${job.status === "failed" ? "text-rose-300" : job.status === "completed" ? "text-emerald-300" : "text-slate-400"}`}
+                >
+                  {paused && job.status === "queued"
+                    ? "已暂停"
+                    : label[job.status]}
+                </span>
+              </div>
+              <p
+                className="mt-2 truncate font-mono text-[11px] text-slate-400"
+                title={`${job.target}:${job.path}`}
+              >
+                {job.target} · {job.path}
+              </p>
+              <progress
+                aria-label={`上传进度 ${job.name}`}
+                className="mt-2 h-1.5 w-full accent-sky-500"
+                max={100}
+                value={
+                  job.status === "completed"
+                    ? 100
+                    : job.size
+                      ? Math.min(100, (job.loaded / job.size) * 100)
+                      : 0
+                }
+              />
+              <div className="mt-2 flex justify-between text-xs text-slate-400">
+                <span>
+                  {formatSize(job.loaded)} / {formatSize(job.size)}
+                </span>
+                {isPending(job) ? (
                   <button
                     className="text-sky-300"
-                    onClick={() => uploadQueue.retry(job.id)}
+                    onClick={() => uploadQueue.cancel(job.id)}
                   >
-                    重试上传
+                    取消上传
                   </button>
-                )
+                ) : (
+                  ["failed", "cancelled"].includes(job.status) && (
+                    <button
+                      className="text-sky-300"
+                      disabled={disconnected && !replacement}
+                      onClick={() => {
+                        if (
+                          replacement &&
+                          !window.confirm(
+                            `在恢复的会话 ${replacement.label} 中重新上传到 ${job.path}？${job.folder ? "" : "可能覆盖同名文件。"}`,
+                          )
+                        )
+                          return;
+                        uploadQueue.retry(job.id, replacement);
+                      }}
+                    >
+                      {replacement
+                        ? "在恢复的会话中重试"
+                        : disconnected
+                          ? "原会话已断开"
+                          : "重试上传"}
+                    </button>
+                  )
+                )}
+              </div>
+              {job.error && (
+                <p className="mt-2 break-words text-xs text-amber-300">
+                  {job.error}
+                </p>
               )}
-            </div>
-            {job.error && (
-              <p className="mt-2 break-words text-xs text-amber-300">
-                {job.error}
-              </p>
-            )}
-          </article>
-        ))}
+            </article>
+          );
+        })}
       </div>
     </aside>
   );

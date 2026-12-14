@@ -1,5 +1,15 @@
 import type { CSSProperties } from "react";
 const paths = {
+  folderUp: "M3 7V5h6l2 2h10v13H3Zm9 10v-6m-3 3 3-3 3 3",
+  folderPlus: "M3 7V5h6l2 2h10v13H3Zm9 4v6m-3-3h6",
+  rename: "M3 7h5m8 0h5v10h-5M8 17H3V7m6-4h6m-3 0v18m-3 0h6",
+  download: "M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4",
+  home: "m3 10 9-7 9 7v11h-6v-7H9v7H3Z",
+  arrow: "M4 12h16m-6-6 6 6-6 6",
+  bolt: "M14 2 4 14h7l-1 8 10-12h-7Z",
+  compare: "M3 4h7v16H3Zm11 0h7v16h-7Z",
+  pause: "M8 5v14M16 5v14",
+  play: "M6 4v16l13-8z",
   sun: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
   moon: "M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z",
   split: "M3 4h18v16H3Zm9 0v16",

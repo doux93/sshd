@@ -22,6 +22,8 @@ import { useIsMobile } from "./mobile/useIsMobile";
 import { Icon } from "./components/Icon";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { useAutoResume } from "./workspace/useAutoResume";
+import { StartView } from "./workspace/StartView";
+import { WorkspaceRestore } from "./workspace/WorkspaceRestore";
 import { SessionShelf } from "./workspace/SessionShelf";
 import { AlertsPanel } from "./workspace/AlertsPanel";
 import {
@@ -89,6 +91,7 @@ function Workbench({
       ? "alerts"
       : null,
   );
+  const [restore, setRestore] = useState(false);
   const [showAI, setShowAI] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
   const transfers = useTransfers();
@@ -155,8 +158,7 @@ function Workbench({
     };
   }, []);
   useShortcuts();
-  const active = st.sessions.find((s) => s.id === st.activeId),
-    focus = st.nodes.find((n) => n.id === st.focusedNodeId);
+  const active = st.sessions.find((s) => s.id === st.activeId);
   const open = st.openIds
     .map((id) => st.sessions.find((s) => s.id === id))
     .filter((s): s is NonNullable<typeof s> => !!s);
@@ -197,28 +199,27 @@ function Workbench({
         className="flex shrink-0 flex-col border-r border-slate-800 bg-[var(--surface-panel)]"
         style={{ width: collapsed ? 52 : side }}
       >
-        <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+        <div className="brand-line">
+          {!collapsed && (
+            <div className="brand">
+              <span className="brand-mark">
+                <Icon name="terminal" size={21} />
+              </span>
+              sshx<span>工作台</span>
+            </div>
+          )}
           <button
-            className="icon-button text-sky-300"
+            className="icon-button"
+            title={collapsed ? "展开主机栏" : "收起主机栏"}
             onClick={() => setCollapsed(!collapsed)}
             aria-label={collapsed ? "展开主机栏" : "收起主机栏"}
           >
-            <Icon name="panel" />
+            <Icon name="panel" size={17} />
           </button>
-          {!collapsed && (
-            <>
-              <span className="text-lg font-semibold tracking-tight">
-                sshx
-                <span className="ml-2 text-xs font-normal text-slate-500">
-                  工作台
-                </span>
-              </span>
-            </>
-          )}
         </div>
         {!collapsed ? (
           <>
-            <div className="grid grid-cols-2 gap-2 px-3 pb-4">
+            <div className="host-actions grid grid-cols-2 gap-2 px-3 pb-3">
               <button
                 className="button-primary text-xs"
                 onClick={() => st.setEditingNode({ parentId: "" })}
@@ -230,6 +231,7 @@ function Workbench({
                 className="button-secondary text-xs"
                 onClick={() => st.setQuickConnectOpen(true)}
               >
+                <Icon name="bolt" size={14} />
                 快速连接
               </button>
             </div>
@@ -274,7 +276,7 @@ function Workbench({
         />
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-800 px-3">
+        <header className="workbench-header flex h-11 shrink-0 items-center gap-2 border-b border-slate-800 px-3">
           <span
             className={`status-dot ${status === "connected" ? "bg-emerald-400" : "bg-amber-400 animate-pulse"}`}
           />
@@ -290,7 +292,8 @@ function Workbench({
               className="toolbar-button text-amber-300"
               onClick={recovery.cancel}
             >
-              正在恢复 {recovery.pending} 个终端 · 取消
+              {recovery.offline ? "等待网络" : "正在恢复"} · {recovery.pending}{" "}
+              个终端 · 取消
             </button>
           )}
           <span className="ml-auto text-xs text-slate-500 hidden xl:inline">
@@ -341,60 +344,67 @@ function Workbench({
             {unread > 0 && <span className="count-badge">{unread}</span>}
           </button>
         </header>
-        <div className="session-bar">
-          <div className="session-tabs" role="tablist" aria-label="打开的会话">
-            {open.map((s, i) => (
-              <div
-                key={s.id}
-                className={`flex shrink-0 items-center gap-1 rounded-t-lg border px-2 py-1 ${s.id === st.activeId ? "border-slate-600 border-b-transparent bg-[var(--terminal-bg)]" : "border-transparent text-slate-400"}`}
+        {open.length > 0 && (
+          <div className="session-bar">
+            <div
+              className="session-tabs"
+              role="tablist"
+              aria-label="打开的会话"
+            >
+              {open.map((s, i) => (
+                <div
+                  key={s.id}
+                  data-selected={s.id === st.activeId}
+                  className={`session-tab flex shrink-0 items-center gap-1 rounded-t-lg border px-2 py-1 ${s.id === st.activeId ? "border-slate-600 border-b-transparent bg-[var(--terminal-bg)]" : "border-transparent text-slate-400"}`}
+                >
+                  <button
+                    role="tab"
+                    aria-selected={s.id === st.activeId}
+                    className="flex max-w-52 items-center gap-2 px-1 py-1 text-sm"
+                    title={`${s.target} · Alt+${i + 1}`}
+                    onClick={() => st.setActive(s.id)}
+                  >
+                    <span
+                      className={`status-dot ${s.state === "active" ? "bg-emerald-400" : "bg-slate-500"}`}
+                    />
+                    <span className="truncate">{s.label}</span>
+                  </button>
+                  <button
+                    className="icon-button !h-7 !w-7"
+                    onClick={() => st.closeView(s.id)}
+                    aria-label={`关闭视图 ${s.label}，保留 SSH 会话`}
+                    title="关闭视图，保留 SSH 会话"
+                  >
+                    <Icon name="close" size={13} />
+                  </button>
+                </div>
+              ))}
+              {open.length === 0 && (
+                <span className="px-3 pb-3 text-xs text-slate-500">
+                  当前没有打开的视图
+                </span>
+              )}
+            </div>
+            <div className="session-tools">
+              <button
+                disabled={!active?.hasFiles}
+                className={`toolbar-button ${showFiles ? "selected" : ""}`}
+                onClick={() => setShowFiles(!showFiles)}
               >
-                <button
-                  role="tab"
-                  aria-selected={s.id === st.activeId}
-                  className="flex max-w-52 items-center gap-2 px-1 py-1 text-sm"
-                  title={`${s.target} · Alt+${i + 1}`}
-                  onClick={() => st.setActive(s.id)}
-                >
-                  <span
-                    className={`status-dot ${s.state === "active" ? "bg-emerald-400" : "bg-slate-500"}`}
-                  />
-                  <span className="truncate">{s.label}</span>
-                </button>
-                <button
-                  className="icon-button !h-7 !w-7"
-                  onClick={() => st.closeView(s.id)}
-                  aria-label={`关闭视图 ${s.label}，保留 SSH 会话`}
-                  title="关闭视图，保留 SSH 会话"
-                >
-                  <Icon name="close" size={13} />
-                </button>
-              </div>
-            ))}
-            {open.length === 0 && (
-              <span className="px-3 pb-3 text-xs text-slate-500">
-                当前没有打开的视图
-              </span>
-            )}
+                <Icon name="folder" size={15} />
+                文件
+              </button>
+              <button
+                disabled={!active?.monitored}
+                className={`toolbar-button ${showMonitor ? "selected" : ""}`}
+                onClick={() => setShowMonitor(!showMonitor)}
+              >
+                <Icon name="monitor" size={15} />
+                监控
+              </button>
+            </div>
           </div>
-          <div className="session-tools">
-            <button
-              disabled={!active?.hasFiles}
-              className={`toolbar-button ${showFiles ? "selected" : ""}`}
-              onClick={() => setShowFiles(!showFiles)}
-            >
-              <Icon name="folder" size={15} />
-              文件
-            </button>
-            <button
-              disabled={!active?.monitored}
-              className={`toolbar-button ${showMonitor ? "selected" : ""}`}
-              onClick={() => setShowMonitor(!showMonitor)}
-            >
-              <Icon name="monitor" size={15} />
-              监控
-            </button>
-          </div>
-        </div>
+        )}
         <main className="relative flex min-h-0 min-w-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
             {active ? (
@@ -435,67 +445,10 @@ function Workbench({
                 )}
               </>
             ) : (
-              <div className="flex h-full items-center justify-center overflow-auto p-8">
-                <div className="w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900/50 p-6">
-                  <Icon name={focus ? "server" : "terminal"} size={30} />
-                  <h1 className="mt-3 text-xl font-semibold">
-                    {focus?.name ??
-                      (st.recoveries.length
-                        ? "继续远端工作"
-                        : st.nodes.some((n) => n.kind === "connection")
-                          ? "选择一台主机"
-                          : "从一台主机开始")}
-                  </h1>
-                  <p className="mt-3 text-sm leading-7 text-slate-400">
-                    {focus
-                      ? `${focus.config.user ?? ""}@${focus.config.host ?? ""} · 当前没有打开的会话。连接后可使用终端、文件和监控。`
-                      : "保存常用主机，在浏览器中连接与管理。关闭视图后，可从会话库继续工作。"}
-                  </p>
-                  {!focus && !st.nodes.some((n) => n.kind === "connection") && (
-                    <ol
-                      className="mt-4 space-y-2 text-xs text-slate-400"
-                      aria-label="首次连接步骤"
-                    >
-                      <li>1. 添加地址、端口、用户和认证方式</li>
-                      <li>2. 测试连接并核对主机指纹</li>
-                      <li>3. 保存并连接，开始使用终端</li>
-                    </ol>
-                  )}
-                  <div className="mt-6 flex flex-wrap gap-3">
-                    {focus ? (
-                      <button
-                        className="button-primary"
-                        disabled={st.connecting}
-                        onClick={() => st.connectNode(focus.id)}
-                      >
-                        连接这台主机
-                      </button>
-                    ) : (
-                      <button
-                        className="button-primary"
-                        onClick={() => st.setEditingNode({ parentId: "" })}
-                      >
-                        {st.nodes.some((n) => n.kind === "connection")
-                          ? "新建主机"
-                          : "新建第一台主机"}
-                      </button>
-                    )}
-                    <button
-                      className="button-secondary"
-                      onClick={() => setPanel("sessions")}
-                    >
-                      {st.recoveries.length
-                        ? `恢复已有终端（${st.recoveries.length}）`
-                        : "打开会话库"}
-                    </button>
-                  </div>
-                  {background > 0 && (
-                    <p className="mt-4 text-xs text-emerald-300">
-                      {background} 个会话正在后台运行
-                    </p>
-                  )}
-                </div>
-              </div>
+              <StartView
+                onSessions={() => setPanel("sessions")}
+                onRestore={() => setRestore(true)}
+              />
             )}
           </div>
           {active?.monitored && showMonitor && (
@@ -516,6 +469,14 @@ function Workbench({
           )}
           {panel === "sessions" && (
             <SessionShelf
+              onRestore={
+                getMode() === "local"
+                  ? () => {
+                      setPanel(null);
+                      setRestore(true);
+                    }
+                  : undefined
+              }
               onClose={() => setPanel(null)}
               autoResume={autoResume}
               onAutoResume={
@@ -567,6 +528,7 @@ function Workbench({
       )}
       <ConnectDialog />
       <NodeDialog />
+      {restore && <WorkspaceRestore onClose={() => setRestore(false)} />}
       <HostKeyDialog />
       <AISettingsDialog open={showAI} onClose={() => setShowAI(false)} />
     </div>

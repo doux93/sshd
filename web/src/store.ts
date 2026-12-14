@@ -4,6 +4,7 @@ import {
   api,
   ApiError,
   connectionError,
+  getMode,
   type HostKeyInfo,
   type NodeInfo,
   type SessionInfo,
@@ -33,7 +34,27 @@ const initialActive =
 let viewsInitialized = storedViews !== null;
 let sessionRefresh = 0;
 let alertRefresh = 0;
-function saveViews(ids: string[], active: string | null) {
+function saveViews(
+  ids: string[],
+  active: string | null,
+  sessions?: SessionInfo[],
+  explicit = false,
+) {
+  if (sessions && getMode() === "local") {
+    const byID = new Map(sessions.map((s) => [s.id, s.recoveryId]));
+    const ordered = [
+      ...new Set(
+        ids.map((id) => byID.get(id)).filter((id): id is string => !!id),
+      ),
+    ];
+    // On restart the new process has no sessions yet. Do not erase the
+    // snapshot before the user has a chance to restore it.
+    if (ordered.length || explicit)
+      writePreference("tmuxWorkspace", {
+        ordered,
+        active: active ? byID.get(active) : null,
+      });
+  }
   writePreference("views.v2", { ids, active });
 }
 const savedRecent = readPreference<unknown>("recent", {});
@@ -63,6 +84,7 @@ interface AppState {
   recent: Record<string, number>;
   focusedNodeId: string | null;
   alerts: AlertRecord[];
+  openRecovered(result: SessionInfo): void;
   replaceRecoveredView(previous: string, result: SessionInfo): void;
   closeView(id: string): void;
   toggleFavorite(id: string): void;
@@ -109,6 +131,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     writePreference("favorites", favorites);
     set({ favorites });
   },
+  openRecovered: (result) => {
+    const st = get();
+    const old = st.sessions.find(
+      (s) =>
+        s.state === "closed" &&
+        s.recoveryId === result.recoveryId &&
+        st.openIds.includes(s.id),
+    );
+    if (old) st.replaceRecoveredView(old.id, result);
+    else if (!st.sessions.some((s) => s.id === result.id)) {
+      sessionRefresh++;
+      set({ sessions: [...st.sessions, result] });
+    }
+    get().setActive(result.id);
+  },
   replaceRecoveredView: (previous, result) => {
     const { openIds, activeId, sessions } = get();
     if (!openIds.includes(previous)) return;
@@ -117,7 +154,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     ];
     const active = activeId === previous ? result.id : activeId;
     sessionRefresh++;
-    saveViews(ids, active);
+    saveViews(ids, active, [...sessions, result]);
     set({
       openIds: ids,
       activeId: active,
@@ -128,7 +165,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   closeView: (id) => {
     const next = closeView(get().openIds, get().activeId, id);
-    saveViews(next.openIds, next.activeId);
+    saveViews(next.openIds, next.activeId, get().sessions, true);
     set(next);
   },
   refreshAlerts: async () => {
@@ -174,7 +211,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       id && !get().openIds.includes(id)
         ? [...get().openIds, id]
         : get().openIds;
-    saveViews(openIds, id);
+    saveViews(openIds, id, get().sessions);
     set({ activeId: id, openIds });
   },
   setQuickConnectOpen: (open) => set({ quickConnectOpen: open }),
@@ -207,7 +244,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selection,
       sessions.map((s) => s.id),
     );
-    saveViews(next.openIds, next.activeId);
+    saveViews(next.openIds, next.activeId, sessions);
     set({ sessions, recoveries, ...next });
   },
 
@@ -279,7 +316,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? await api.resumeRecovery(id, accepts)
             : await api.terminateRecovery(id, accepts);
         await get().refresh();
-        if (result) get().setActive(result.id);
+        if (result) get().openRecovered(result);
         set({ hostKeyPrompt: null, connecting: false, connectingNodeId: null });
       } catch (error) {
         if (

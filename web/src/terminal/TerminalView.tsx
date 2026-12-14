@@ -17,6 +17,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { wsClient, type SizeMode } from "../ws/protocol";
+import { Modal } from "../components/Modal";
 import { useAppStore } from "../store";
 import {
   fontSize,
@@ -111,6 +112,22 @@ export const TerminalView = forwardRef<
     (st) => st.sessions.find((s) => s.id === sessionId)?.target ?? "",
   );
 
+  const [paste, setPaste] = useState<{ id: string; text: string } | null>(null);
+  function finishPaste(send: boolean) {
+    setPaste(null);
+    const st = useAppStore.getState();
+    if (
+      send &&
+      paste?.id === sessionId &&
+      !readOnly &&
+      st.activeId === sessionId &&
+      st.sessions.some((s) => s.id === sessionId && s.state === "active")
+    ) {
+      termRef.current?.paste(paste.text);
+    }
+    termRef.current?.focus();
+  }
+
   const [ctrlkOpen, setCtrlkOpen] = useState(false);
   const [ctrlkLoading, setCtrlkLoading] = useState(false);
   const [ctrlkError, setCtrlkError] = useState("");
@@ -186,6 +203,16 @@ export const TerminalView = forwardRef<
     term.loadAddon(new WebLinksAddon());
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";
+    // Intercept paste before xterm consumes it, including a trailing Enter.
+    const previewPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!readOnly && !/[\r\n\u2028\u2029]/u.test(text)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!readOnly)
+        setPaste({ id: sessionId, text: text.replace(/\r\n?/g, "\n") });
+    };
+    container.addEventListener("paste", previewPaste, true);
     term.open(container);
     // Passive/mobile viewers favor reliable text rendering over GPU throughput.
     // WebGL can render blank at high DPR even after replay bytes have arrived.
@@ -311,6 +338,7 @@ export const TerminalView = forwardRef<
     if (!readOnly && focusOnMount) term.focus();
 
     return () => {
+      container.removeEventListener("paste", previewPaste, true);
       ro?.disconnect();
       unsubFont();
       onData.dispose();
@@ -325,6 +353,43 @@ export const TerminalView = forwardRef<
 
   return (
     <div className="relative h-full w-full">
+      {paste && paste.id === sessionId && (
+        <Modal
+          kind="alertdialog"
+          labelledBy="paste-title"
+          onClose={() => finishPaste(false)}
+        >
+          <div className="modal-heading">
+            <div>
+              <h2 id="paste-title">确认多行粘贴</h2>
+              <p className="break-all">
+                {target} · {paste.text.split("\n").length} 行
+              </p>
+            </div>
+          </div>
+          <p className="mb-3 text-sm text-amber-300">
+            换行可能立即执行命令。请核对目标和内容。
+          </p>
+          <pre className="max-h-[38dvh] overflow-auto rounded-lg border border-slate-700 bg-[var(--surface-base)] p-3 font-mono text-sm leading-6 whitespace-pre-wrap break-all">
+            {paste.text.replace(/\n/g, "↵\n")}
+          </pre>
+          <div className="modal-actions">
+            <button
+              data-autofocus
+              className="button-secondary"
+              onClick={() => finishPaste(false)}
+            >
+              取消
+            </button>
+            <button
+              className="button-primary"
+              onClick={() => finishPaste(true)}
+            >
+              确认粘贴
+            </button>
+          </div>
+        </Modal>
+      )}
       {searchOpen && (
         <TerminalSearch
           query={query}

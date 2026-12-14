@@ -10,7 +10,7 @@ export function setTheme(next: Theme) {
   document.documentElement.dataset.theme = next;
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", next === "light" ? "#f0f4f9" : "#1b2636");
+    ?.setAttribute("content", next === "light" ? "#f4f7fb" : "#111a26");
   for (const listener of listeners) listener();
 }
 export function initTheme() {
@@ -52,7 +52,7 @@ export function terminalTheme(mode: Theme) {
         brightWhite: "#0f172a",
       }
     : {
-        background: "#17212f",
+        background: "#0e1621",
         foreground: "#e2e8f0",
         cursor: "#7dd3fc",
         selectionBackground: "#334b68",
