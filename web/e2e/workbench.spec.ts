@@ -396,6 +396,14 @@ test("themes, split terminals and saved commands preserve explicit input targets
   expect(
     await page.evaluate(() => (window as any).__sshxTest.controls.length),
   ).toBe(controls);
+  // A keyboard tab switch must dismiss the old pane's menu without restoring
+  // focus (or a future paste) to that pane.
+  await paneA.locator(".xterm-screen").click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Alt+2");
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(paneB.locator(".xterm-helper-textarea")).toBeFocused();
+  await expect(paneB).toHaveAttribute("data-focused", "true");
   await paneA.locator(".xterm-screen").click();
   await page.keyboard.type("cd /split-a");
   await page.keyboard.press("Enter");

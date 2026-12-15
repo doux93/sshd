@@ -22,7 +22,7 @@ interface ContextMenuProps {
   x: number;
   y: number;
   items: ContextMenuItem[];
-  onClose: () => void;
+  onClose: (restoreFocus?: boolean) => void;
 }
 
 export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
@@ -44,9 +44,9 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     if (nx < pad) nx = pad;
     if (ny < pad) ny = pad;
     setPos({ x: nx, y: ny });
-    el.querySelector<HTMLElement>("button:enabled")?.focus({
-      preventScroll: true,
-    });
+    // Don't silently make Paste the default when Copy is unavailable.
+    const first = el.querySelector("button");
+    (first && !first.disabled ? first : el).focus({ preventScroll: true });
   }, [x, y]);
 
   // Close on outside click, scroll, or Escape.
@@ -81,7 +81,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       list[
         e.key === "Home"
           ? 0
-          : e.key === "End"
+          : e.key === "End" || (i === -1 && e.key === "ArrowUp")
             ? list.length - 1
             : (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length
       ]?.focus();
@@ -92,12 +92,13 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("keydown", key, true);
     document.addEventListener("scroll", hide, true);
-    window.addEventListener("resize", onClose);
+    const resize = () => onClose();
+    window.addEventListener("resize", resize);
     return () => {
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("keydown", key, true);
       document.removeEventListener("scroll", hide, true);
-      window.removeEventListener("resize", onClose);
+      window.removeEventListener("resize", resize);
     };
   }, [onClose, items]);
 
@@ -105,6 +106,12 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     <div
       ref={ref}
       role="menu"
+      tabIndex={-1}
+      onBlur={(e) => {
+        // Switching panes with a shortcut moves focus without a pointerdown.
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget))
+          onClose(false);
+      }}
       style={{ position: "fixed", left: pos.x, top: pos.y, zIndex: 70 }}
       className="work-menu"
       onContextMenu={(e) => e.preventDefault()}
@@ -155,6 +162,7 @@ export function useContextMenu() {
     focus: HTMLElement | null;
     onDismiss?: () => void;
   } | null>(null);
+  const closing = useRef(false);
   function show(
     e: ReactMouseEvent,
     items: ContextMenuItem[],
@@ -162,6 +170,7 @@ export function useContextMenu() {
   ) {
     e.preventDefault();
     e.stopPropagation();
+    closing.current = false;
     const box = e.currentTarget.getBoundingClientRect();
     const keyboard = e.clientX === 0 && e.clientY === 0;
     setMenu({
@@ -172,10 +181,13 @@ export function useContextMenu() {
       focus: document.activeElement as HTMLElement | null,
     });
   }
-  function close() {
+  function close(restoreFocus = true) {
+    // Restoring focus can synchronously fire the menu's own blur handler.
+    if (closing.current) return;
+    closing.current = true;
     setMenu(null);
     menu?.onDismiss?.();
-    menu?.focus?.focus({ preventScroll: true });
+    if (restoreFocus) menu?.focus?.focus({ preventScroll: true });
   }
   return {
     show,

@@ -2,12 +2,14 @@ import { useEffect, useRef } from "react";
 import { Icon } from "../components/Icon";
 
 export function TerminalSearch({
+  focusRequest,
   query,
   onQuery,
   result,
   onFind,
   onClose,
 }: {
+  focusRequest: number;
   query: string;
   onQuery(value: string): void;
   result: { resultIndex: number; resultCount: number };
@@ -18,7 +20,7 @@ export function TerminalSearch({
   useEffect(() => {
     input.current?.focus();
     input.current?.select();
-  }, []);
+  }, [focusRequest]);
   return (
     <section
       aria-label="搜索终端输出"
@@ -30,7 +32,7 @@ export function TerminalSearch({
           event.stopPropagation();
           onClose();
         }
-        if (event.key === "Enter") {
+        if (event.key === "Enter" && event.target === input.current) {
           event.preventDefault();
           onFind(event.shiftKey);
         }

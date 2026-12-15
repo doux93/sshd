@@ -81,18 +81,21 @@ export const TerminalView = forwardRef<
   const menu = useContextMenu();
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchRequest, setSearchRequest] = useState(0);
+  const searchOpen = searchRequest > 0;
   const [query, setQuery] = useState("");
   const [searchResult, setSearchResult] = useState({
     resultIndex: -1,
     resultCount: 0,
   });
   function openSearch() {
-    setQuery(termRef.current?.getSelection() || "");
-    setSearchOpen(true);
+    const selection = termRef.current?.getSelection();
+    if (selection) setQuery(selection);
+    setSearchRequest((n) => n + 1);
   }
   function closeSearch() {
-    setSearchOpen(false);
+    setSearchRequest(0);
+    setQuery("");
     searchRef.current?.clearDecorations();
     termRef.current?.focus();
   }
@@ -502,6 +505,7 @@ export const TerminalView = forwardRef<
       )}
       {searchOpen && (
         <TerminalSearch
+          focusRequest={searchRequest}
           query={query}
           onQuery={setQuery}
           result={searchResult}
