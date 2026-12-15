@@ -404,6 +404,18 @@ test("themes, split terminals and saved commands preserve explicit input targets
   await expect(page.getByRole("menu")).toBeHidden();
   await expect(paneB.locator(".xterm-helper-textarea")).toBeFocused();
   await expect(paneB).toHaveAttribute("data-focused", "true");
+  const sent = () => page.evaluate(() => (window as any).__sshxTest.sent);
+  const beforeSwitch = await sent();
+  for (const [combo, pane] of [
+    ["Alt+1", paneA],
+    ["Alt+9", paneB],
+    ["Control+Shift+[", paneA],
+    ["Control+Shift+]", paneB],
+  ] as const) {
+    await page.keyboard.press(combo);
+    await expect(pane.locator(".xterm-helper-textarea")).toBeFocused();
+    expect(await sent()).toBe(beforeSwitch);
+  }
   await paneA.locator(".xterm-screen").click();
   await page.keyboard.type("cd /split-a");
   await page.keyboard.press("Enter");
