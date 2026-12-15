@@ -103,6 +103,7 @@ export function FilePanel({
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const currentPath = useRef(".");
+  const pendingPath = useRef<string | null>(null);
   const [follow, setFollow] = useState(initial?.follow ?? true);
   useEffect(() => {
     if (!ready) return;
@@ -115,6 +116,7 @@ export function FilePanel({
   const load = useCallback(
     async (target: string, index?: number) => {
       const current = ++generation.current;
+      pendingPath.current = target;
       setLoading(true);
       setLoadError("");
       try {
@@ -154,10 +156,24 @@ export function FilePanel({
           setDraftPath(currentPath.current);
         }
       } finally {
-        if (current === generation.current) setLoading(false);
+        if (current === generation.current) {
+          pendingPath.current = null;
+          setLoading(false);
+        }
       }
     },
     [sessionId, setError],
+  );
+
+  // A background refresh must not replace a newer, possibly unfinished navigation.
+  const refresh = useCallback(
+    (origin: string) => {
+      if (!mounted.current || currentPath.current !== origin) return;
+      if (pendingPath.current !== null && pendingPath.current !== origin)
+        return;
+      void load(origin);
+    },
+    [load],
   );
 
   // Initial listing (remote home directory).
@@ -170,15 +186,15 @@ export function FilePanel({
   const lastCompleted = useRef(completed);
   useEffect(() => {
     if (completed && lastCompleted.current !== completed)
-      void load(currentPath.current);
+      refresh(currentPath.current);
     lastCompleted.current = completed;
-  }, [completed, load]);
+  }, [completed, refresh]);
 
   const lastSave = useRef(saved);
   useEffect(() => {
-    if (lastSave.current !== saved) void load(currentPath.current);
+    if (lastSave.current !== saved) refresh(currentPath.current);
     lastSave.current = saved;
-  }, [saved, load]);
+  }, [saved, refresh]);
 
   // Follow the terminal's cwd when enabled.
   useEffect(() => {
@@ -306,7 +322,7 @@ export function FilePanel({
       return;
     try {
       await api.deleteFile(sessionId, target, entry.isDir);
-      load(path);
+      refresh(path);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -326,7 +342,7 @@ export function FilePanel({
         `${base}/${entry.name}`,
         `${base}/${next}`,
       );
-      load(path);
+      refresh(path);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -341,7 +357,7 @@ export function FilePanel({
     }
     try {
       await api.mkdir(sessionId, `${path.replace(/\/+$/, "")}/${name.trim()}`);
-      load(path);
+      refresh(path);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }

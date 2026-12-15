@@ -46,7 +46,13 @@ test("terminal search and mouse assistant preserve input and fit laptop windows"
   await search.getByLabel("搜索内容").press("Enter");
   await search.getByLabel("搜索内容").fill("NO_MATCH_7474728");
   await expect(search.getByRole("status")).toHaveText("无匹配");
-  await search.getByLabel("搜索内容").press("Escape");
+  await page.locator(".xterm-screen").click();
+  await page.keyboard.press("Control+Shift+f");
+  await expect(search.getByLabel("搜索内容")).toBeFocused();
+  await page.keyboard.type("SECOND_QUERY");
+  await expect(search.getByLabel("搜索内容")).toHaveValue("SECOND_QUERY");
+  await search.getByRole("button", { name: "关闭终端搜索" }).press("Enter");
+  await expect(search).toBeHidden();
   await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
   await page.keyboard.press("Control+Shift+f");
   await expect(search).toBeVisible();
@@ -222,16 +228,45 @@ test("file panel filters and keyboard navigation recover from a missing director
   await panel.getByLabel("筛选文件").fill("中文 UI");
   const entry = panel.getByRole("button", { name: folder, exact: true });
   await expect(entry).toBeVisible();
+  // Hold a real mkdir response until after navigating away. Refreshing the
+  // old folder must not take the user back to it or reset the current filter.
+  const endpoint = "**/api/files/mkdir?*";
+  let release!: () => void;
+  const gate = new Promise<void>((done) => {
+    release = done;
+  });
+  await page.route(
+    endpoint,
+    async (route) => {
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const started = page.waitForRequest(endpoint);
+  page.once("dialog", (d) => d.accept("delayed-dir"));
+  await panel.getByRole("button", { name: "新建目录", exact: true }).click();
+  await started;
   await entry.focus();
   await page.keyboard.press("Enter");
   await expect(path).toHaveValue(home + "/" + folder);
   await expect(panel.getByLabel("筛选文件")).toHaveValue("");
+  const completed = page.waitForResponse(endpoint);
+  release();
+  expect((await completed).ok()).toBe(true);
+  await panel.getByLabel("筛选文件").fill("keep this folder");
+  await expect(path).toHaveValue(home + "/" + folder);
+  await expect(panel.getByLabel("筛选文件")).toHaveValue("keep this folder");
   await path.fill(home + "/NO_SUCH_DIRECTORY_74837");
   await path.press("Enter");
   await expect(panel.getByRole("alert")).toContainText("无法打开");
   await expect(path).toHaveValue(home + "/" + folder);
   await panel.getByRole("button", { name: "上级目录", exact: true }).click();
   await expect(path).toHaveValue(home);
+  await expect(
+    panel.getByRole("button", { name: "delayed-dir", exact: true }),
+  ).toBeVisible();
   await expect(panel.getByRole("alert")).toHaveCount(0);
   await panel.getByLabel("筛选文件").fill("UNMATCHED_7382");
   await expect(

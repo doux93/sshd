@@ -10,6 +10,8 @@ import { createPortal } from "react-dom";
 
 export interface ContextMenuItem {
   label: string;
+  hint?: string;
+  matchesShortcut?: (e: KeyboardEvent) => boolean;
   onClick: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -20,7 +22,7 @@ interface ContextMenuProps {
   x: number;
   y: number;
   items: ContextMenuItem[];
-  onClose: () => void;
+  onClose: (restoreFocus?: boolean) => void;
 }
 
 export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
@@ -42,9 +44,9 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     if (nx < pad) nx = pad;
     if (ny < pad) ny = pad;
     setPos({ x: nx, y: ny });
-    el.querySelector<HTMLElement>("button:enabled")?.focus({
-      preventScroll: true,
-    });
+    // Don't silently make Paste the default when Copy is unavailable.
+    const first = el.querySelector("button");
+    (first && !first.disabled ? first : el).focus({ preventScroll: true });
   }, [x, y]);
 
   // Close on outside click, scroll, or Escape.
@@ -53,6 +55,16 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
     const key = (e: KeyboardEvent) => {
+      const action = items.find((item) => item.matchesShortcut?.(e));
+      if (action) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!action.disabled && !e.repeat) {
+          onClose();
+          action.onClick();
+        }
+        return;
+      }
       if (e.key === "Escape" || e.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
@@ -69,7 +81,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       list[
         e.key === "Home"
           ? 0
-          : e.key === "End"
+          : e.key === "End" || (i === -1 && e.key === "ArrowUp")
             ? list.length - 1
             : (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length
       ]?.focus();
@@ -80,19 +92,26 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("keydown", key, true);
     document.addEventListener("scroll", hide, true);
-    window.addEventListener("resize", onClose);
+    const resize = () => onClose();
+    window.addEventListener("resize", resize);
     return () => {
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("keydown", key, true);
       document.removeEventListener("scroll", hide, true);
-      window.removeEventListener("resize", onClose);
+      window.removeEventListener("resize", resize);
     };
-  }, [onClose]);
+  }, [onClose, items]);
 
   return (
     <div
       ref={ref}
       role="menu"
+      tabIndex={-1}
+      onBlur={(e) => {
+        // Switching panes with a shortcut moves focus without a pointerdown.
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget))
+          onClose(false);
+      }}
       style={{ position: "fixed", left: pos.x, top: pos.y, zIndex: 70 }}
       className="work-menu"
       onContextMenu={(e) => e.preventDefault()}
@@ -105,16 +124,29 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             key={i}
             role="menuitem"
             disabled={item.disabled}
+            aria-description={item.hint}
             onClick={() => {
               if (item.disabled) return;
               onClose();
               item.onClick();
             }}
-            className={`flex w-full items-center px-3 py-1.5 text-left text-sm hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-transparent ${
+            className={`flex w-full items-center px-3 py-1.5 text-left text-sm hover:bg-slate-700 disabled:hover:bg-transparent ${
               item.danger ? "text-red-400" : "text-slate-100"
-            }`}
+            } ${item.hint ? "disabled:opacity-100!" : "disabled:opacity-40"}`}
           >
-            {item.label}
+            {item.hint && item.disabled ? (
+              <span className="opacity-50">{item.label}</span>
+            ) : (
+              item.label
+            )}
+            {item.hint && (
+              <span
+                aria-hidden="true"
+                className="ml-auto pl-5 text-xs opacity-75"
+              >
+                {item.hint}
+              </span>
+            )}
           </button>
         ),
       )}
@@ -128,22 +160,34 @@ export function useContextMenu() {
     y: number;
     items: ContextMenuItem[];
     focus: HTMLElement | null;
+    onDismiss?: () => void;
   } | null>(null);
-  function show(e: ReactMouseEvent, items: ContextMenuItem[]) {
+  const closing = useRef(false);
+  function show(
+    e: ReactMouseEvent,
+    items: ContextMenuItem[],
+    onDismiss?: () => void,
+  ) {
     e.preventDefault();
     e.stopPropagation();
+    closing.current = false;
     const box = e.currentTarget.getBoundingClientRect();
     const keyboard = e.clientX === 0 && e.clientY === 0;
     setMenu({
       x: keyboard ? box.left : e.clientX,
       y: keyboard ? box.bottom : e.clientY,
       items,
+      onDismiss,
       focus: document.activeElement as HTMLElement | null,
     });
   }
-  function close() {
+  function close(restoreFocus = true) {
+    // Restoring focus can synchronously fire the menu's own blur handler.
+    if (closing.current) return;
+    closing.current = true;
     setMenu(null);
-    menu?.focus?.focus({ preventScroll: true });
+    menu?.onDismiss?.();
+    if (restoreFocus) menu?.focus?.focus({ preventScroll: true });
   }
   return {
     show,

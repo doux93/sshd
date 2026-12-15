@@ -3,6 +3,7 @@
 // (the server-side session keeps running).
 import {
   forwardRef,
+  type MouseEvent as ReactMouseEvent,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -33,6 +34,25 @@ import { matchesCommandShortcut } from "../ai/shortcut";
 
 const encoder = new TextEncoder();
 
+function isCopyShortcut(e: KeyboardEvent) {
+  return (
+    !e.isComposing &&
+    e.ctrlKey &&
+    e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    e.code === "KeyC"
+  );
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    useAppStore.getState().setError("无法复制，请检查剪贴板权限。");
+  }
+}
+
 export interface TerminalActions {
   search(): void;
   assistant(): void;
@@ -61,18 +81,21 @@ export const TerminalView = forwardRef<
   const menu = useContextMenu();
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchRequest, setSearchRequest] = useState(0);
+  const searchOpen = searchRequest > 0;
   const [query, setQuery] = useState("");
   const [searchResult, setSearchResult] = useState({
     resultIndex: -1,
     resultCount: 0,
   });
   function openSearch() {
-    setQuery(termRef.current?.getSelection() || "");
-    setSearchOpen(true);
+    const selection = termRef.current?.getSelection();
+    if (selection) setQuery(selection);
+    setSearchRequest((n) => n + 1);
   }
   function closeSearch() {
-    setSearchOpen(false);
+    setSearchRequest(0);
+    setQuery("");
     searchRef.current?.clearDecorations();
     termRef.current?.focus();
   }
@@ -188,6 +211,7 @@ export const TerminalView = forwardRef<
 
     const term = new Terminal({
       cursorBlink: !readOnly,
+      rightClickSelectsWord: mode !== "passive",
       disableStdin: readOnly,
       allowProposedApi: true,
       fontSize: fontSize(),
@@ -298,6 +322,12 @@ export const TerminalView = forwardRef<
     // Ctrl+= / Ctrl+- / Ctrl+0, intercepted before the bytes reach the shell.
     // preventDefault also stops the browser's own zoom on the same chord.
     term.attachCustomKeyEventHandler((e) => {
+      if (e.type === "keydown" && isCopyShortcut(e)) {
+        e.preventDefault();
+        const selection = term.getSelection();
+        if (selection && !e.repeat) void copyText(selection);
+        return false;
+      }
       if (
         !e.isComposing &&
         e.type === "keydown" &&
@@ -353,6 +383,86 @@ export const TerminalView = forwardRef<
     };
   }, [sessionId, mode, readOnly]);
 
+  function showTerminalMenu(e: ReactMouseEvent, autoWord: boolean) {
+    if (mode === "passive" || e.shiftKey) return;
+    const term = termRef.current;
+    if (!term) return;
+    // On bubble xterm has already highlighted the word under the pointer.
+    const selection = term.getSelection();
+    useAppStore.getState().setActive(sessionId);
+    menu.show(
+      e,
+      [
+        {
+          label: "复制选中内容",
+          hint:
+            (autoWord || !selection) && term.modes.mouseTrackingMode !== "none"
+              ? "按住 Shift 拖选"
+              : selection
+                ? "Ctrl+Shift+C"
+                : "先拖选文字",
+          matchesShortcut: isCopyShortcut,
+          disabled: !selection,
+          onClick: () => {
+            void copyText(selection);
+            term.focus();
+          },
+        },
+        {
+          label: "粘贴",
+          disabled: readOnly,
+          onClick: async () => {
+            try {
+              const text = await navigator.clipboard.readText();
+              const state = useAppStore.getState();
+              if (
+                !text ||
+                termRef.current !== term ||
+                state.activeId !== sessionId ||
+                !state.sessions.some(
+                  (s) => s.id === sessionId && s.state === "active",
+                )
+              )
+                return;
+              if (/[\r\n\u2028\u2029]/u.test(text))
+                setPaste({
+                  id: sessionId,
+                  text: text.replace(/\r\n?/g, "\n"),
+                });
+              else {
+                term.focus();
+                term.paste(text);
+              }
+            } catch {
+              useAppStore
+                .getState()
+                .setError("无法读取剪贴板，请用 Ctrl+V 粘贴。");
+            }
+          },
+        },
+        {
+          label: "全选终端内容",
+          onClick: () => {
+            term.focus();
+            term.selectAll();
+          },
+        },
+        { label: "搜索终端", onClick: openSearch },
+        {
+          label: "复制连接地址",
+          onClick: async () => {
+            try {
+              await navigator.clipboard.writeText(target);
+            } catch {
+              useAppStore.getState().setError("无法复制连接地址。");
+            }
+          },
+        },
+      ],
+      autoWord && selection ? () => term.clearSelection() : undefined,
+    );
+  }
+
   return (
     <div className="relative h-full w-full">
       {menu.node}
@@ -395,6 +505,7 @@ export const TerminalView = forwardRef<
       )}
       {searchOpen && (
         <TerminalSearch
+          focusRequest={searchRequest}
           query={query}
           onQuery={setQuery}
           result={searchResult}
@@ -413,79 +524,31 @@ export const TerminalView = forwardRef<
       />
       <div
         ref={containerRef}
-        onContextMenuCapture={(e) => {
-          if (mode === "passive" || e.shiftKey) return;
-          const term = termRef.current;
-          if (!term) return;
-          const selection = term.getSelection();
-          useAppStore.getState().setActive(sessionId);
-          menu.show(e, [
-            {
-              label: "复制选中内容",
-              disabled: !selection,
-              onClick: async () => {
-                try {
-                  await navigator.clipboard.writeText(selection);
-                } catch {
-                  useAppStore
-                    .getState()
-                    .setError("无法复制，请检查剪贴板权限。");
-                }
-                term.focus();
-              },
-            },
-            {
-              label: "粘贴",
-              disabled: readOnly,
-              onClick: async () => {
-                try {
-                  const text = await navigator.clipboard.readText();
-                  const state = useAppStore.getState();
-                  if (
-                    !text ||
-                    termRef.current !== term ||
-                    state.activeId !== sessionId ||
-                    !state.sessions.some(
-                      (s) => s.id === sessionId && s.state === "active",
-                    )
-                  )
-                    return;
-                  if (/[\r\n\u2028\u2029]/u.test(text))
-                    setPaste({
-                      id: sessionId,
-                      text: text.replace(/\r\n?/g, "\n"),
-                    });
-                  else {
-                    term.focus();
-                    term.paste(text);
-                  }
-                } catch {
-                  useAppStore
-                    .getState()
-                    .setError("无法读取剪贴板，请用 Ctrl+V 粘贴。");
-                }
-              },
-            },
-            {
-              label: "全选终端内容",
-              onClick: () => {
-                term.focus();
-                term.selectAll();
-              },
-            },
-            { label: "搜索终端", onClick: openSearch },
-            {
-              label: "复制连接地址",
-              onClick: async () => {
-                try {
-                  await navigator.clipboard.writeText(target);
-                } catch {
-                  useAppStore.getState().setError("无法复制连接地址。");
-                }
-              },
-            },
-          ]);
+        onMouseDownCapture={(e) => {
+          // Reporting a right button press to the PTY clears xterm's selection
+          // before Windows dispatches contextmenu. Reserve it for our menu.
+          if (mode === "passive" || e.button !== 2 || e.shiftKey) return;
+          e.preventDefault();
+          e.stopPropagation();
+          termRef.current?.focus();
         }}
+        onMouseMoveCapture={(e) => {
+          // All-motion tracking also reports unpressed movement to the PTY.
+          const term = termRef.current;
+          if (
+            mode !== "passive" &&
+            !e.buttons &&
+            term?.modes.mouseTrackingMode === "any" &&
+            (e.shiftKey || term.hasSelection())
+          )
+            e.stopPropagation();
+        }}
+        onContextMenuCapture={(e) => {
+          // Keep an explicit selection, even if the pointer is outside it.
+          if (termRef.current?.hasSelection() || (!e.clientX && !e.clientY))
+            showTerminalMenu(e, false);
+        }}
+        onContextMenu={(e) => showTerminalMenu(e, true)}
         className={
           mode === "passive" ? "h-full w-full overflow-auto" : "h-full w-full"
         }
