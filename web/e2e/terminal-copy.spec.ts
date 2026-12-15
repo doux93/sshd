@@ -93,6 +93,7 @@ for (const mouse of [0, 1000, 1003]) {
     }
     await page.mouse.click(x(32), y, { button: "right" });
     await expect(copy).toBeDisabled();
+    await expect(copy).toHaveCSS("opacity", "1");
     await expect(copy).toContainText(mouse ? "按住 Shift 拖选" : "先拖选文字");
     // Mode 1003 should still report normal pointer motion without a selection.
     const afterHover = await sent();

@@ -125,7 +125,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             }}
             className={`flex w-full items-center px-3 py-1.5 text-left text-sm hover:bg-slate-700 disabled:hover:bg-transparent ${
               item.danger ? "text-red-400" : "text-slate-100"
-            } ${item.hint ? "disabled:opacity-100" : "disabled:opacity-40"}`}
+            } ${item.hint ? "disabled:opacity-100!" : "disabled:opacity-40"}`}
           >
             {item.hint && item.disabled ? (
               <span className="opacity-50">{item.label}</span>
