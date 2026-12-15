@@ -10,6 +10,8 @@ import { createPortal } from "react-dom";
 
 export interface ContextMenuItem {
   label: string;
+  hint?: string;
+  matchesShortcut?: (e: KeyboardEvent) => boolean;
   onClick: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -53,6 +55,16 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
     const key = (e: KeyboardEvent) => {
+      const action = items.find((item) => item.matchesShortcut?.(e));
+      if (action) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!action.disabled && !e.repeat) {
+          onClose();
+          action.onClick();
+        }
+        return;
+      }
       if (e.key === "Escape" || e.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
@@ -87,7 +99,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       document.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", onClose);
     };
-  }, [onClose]);
+  }, [onClose, items]);
 
   return (
     <div
@@ -105,16 +117,29 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             key={i}
             role="menuitem"
             disabled={item.disabled}
+            aria-description={item.hint}
             onClick={() => {
               if (item.disabled) return;
               onClose();
               item.onClick();
             }}
-            className={`flex w-full items-center px-3 py-1.5 text-left text-sm hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-transparent ${
+            className={`flex w-full items-center px-3 py-1.5 text-left text-sm hover:bg-slate-700 disabled:hover:bg-transparent ${
               item.danger ? "text-red-400" : "text-slate-100"
-            }`}
+            } ${item.hint ? "disabled:opacity-100" : "disabled:opacity-40"}`}
           >
-            {item.label}
+            {item.hint && item.disabled ? (
+              <span className="opacity-50">{item.label}</span>
+            ) : (
+              item.label
+            )}
+            {item.hint && (
+              <span
+                aria-hidden="true"
+                className="ml-auto pl-5 text-xs opacity-75"
+              >
+                {item.hint}
+              </span>
+            )}
           </button>
         ),
       )}
@@ -128,8 +153,13 @@ export function useContextMenu() {
     y: number;
     items: ContextMenuItem[];
     focus: HTMLElement | null;
+    onDismiss?: () => void;
   } | null>(null);
-  function show(e: ReactMouseEvent, items: ContextMenuItem[]) {
+  function show(
+    e: ReactMouseEvent,
+    items: ContextMenuItem[],
+    onDismiss?: () => void,
+  ) {
     e.preventDefault();
     e.stopPropagation();
     const box = e.currentTarget.getBoundingClientRect();
@@ -138,11 +168,13 @@ export function useContextMenu() {
       x: keyboard ? box.left : e.clientX,
       y: keyboard ? box.bottom : e.clientY,
       items,
+      onDismiss,
       focus: document.activeElement as HTMLElement | null,
     });
   }
   function close() {
     setMenu(null);
+    menu?.onDismiss?.();
     menu?.focus?.focus({ preventScroll: true });
   }
   return {

@@ -217,6 +217,7 @@ printf '%s' "$port"
     const dailyFeatures = !process.env.RELEASE_TAG || major > 0 || minor > 3 || (minor === 3 && patch >= 3);
     const workspaceFeatures = dailyFeatures && packageVersion !== '0.3.3-beta.1';
     const beta3 = workspaceFeatures && packageVersion !== '0.3.3-beta.2';
+    const beta4 = beta3 && packageVersion !== '0.3.3-beta.3';
     if (dailyFeatures) {
       // The isolated sshd is both the gateway and the endpoint on its own loopback.
       const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
@@ -273,6 +274,29 @@ printf '%s' "$port"
     assert.doesNotMatch(browserInput.input, /\x1b\[[?>=][0-9;]*c/, 'Replayed device query generated a late terminal reply');
     assert.ok(browserInput.input.includes('\x0b'), 'Ctrl+K did not reach the remote shell');
     check('Native Windows Chromium terminal keyboard and Ctrl+K reach Linux shell');
+
+    if (beta4) {
+      // Select two words, so a lost selection cannot pass via single-word fallback.
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url.origin });
+      terminal.send("printf '\\033[2J\\033[H%s%s MARKER\\n' SSHX_ COPY && tmux set-option mouse on");
+      await until(() => terminal.output.includes('SSHX_COPY'), 'Copy marker missing in tmux');
+      await expect(page.locator('.xterm.enable-mouse-events')).toBeVisible();
+      const grid = await page.locator('.xterm-screen').boundingBox();
+      const inputBefore = browserInput.sentBytes;
+      await page.keyboard.down('Shift');
+      await page.mouse.move(grid.x + 1, grid.y + 7);
+      await page.mouse.down();
+      await page.mouse.move(grid.x + 230, grid.y + 7, { steps: 10 });
+      await page.mouse.up();
+      await page.keyboard.up('Shift');
+      await page.mouse.click(grid.x + 20, grid.y + 7, { button: 'right' });
+      await page.getByRole('menuitem', { name: '复制选中内容', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('SSHX_COPY MARKER');
+      assert.equal(browserInput.sentBytes, inputBefore, 'Local copy sent input to tmux');
+      terminal.send('tmux set-option mouse off');
+      await expect(page.locator('.xterm.enable-mouse-events')).toHaveCount(0);
+      check('Windows Chromium copies a Shift-drag selection from mouse-enabled Linux tmux without sending the click');
+    }
 
     const payload = randomBytes(2 * 1024 * 1024);
     const localFile = join(local, '中文 空格 文件.bin'); fs.writeFileSync(localFile, payload);
