@@ -34,6 +34,7 @@ type Upload = (
 ) => Promise<void>;
 export class UploadQueue {
   private jobs: Transfer[] = [];
+  private completedIds: string[] = [];
   private listeners = new Set<() => void>();
   private controller: AbortController | null = null;
   private running = false;
@@ -116,12 +117,7 @@ export class UploadQueue {
   }
   retry(id: string, replacement?: SessionInfo) {
     const job = this.jobs.find((j) => j.id === id);
-    if (
-      !job?.file ||
-      !["failed", "cancelled"].includes(job.status) ||
-      id === this.activeId
-    )
-      return;
+    if (!job?.file || !["failed", "cancelled"].includes(job.status)) return;
     if (
       replacement &&
       (!job.recoveryId ||
@@ -131,6 +127,8 @@ export class UploadQueue {
         !replacement.hasFiles)
     )
       return;
+    // The serial pump waits for an aborted request to settle. Requeue now
+    // so a click during that interval is honored without starting a second upload.
     job.folder?.failed.clear();
     this.update(id, {
       sessionId: replacement?.id ?? job.sessionId,
@@ -141,11 +139,8 @@ export class UploadQueue {
     void this.pump();
   }
   clearFinished() {
-    this.jobs = this.jobs.filter(
-      (j) =>
-        ["queued", "uploading", "saving"].includes(j.status) ||
-        j.id === this.activeId,
-    );
+    this.jobs = this.jobs.filter(isPending);
+    this.completedIds = [];
     if (!this.jobs.length) this.paused = false;
     this.emit();
   }
@@ -183,12 +178,21 @@ export class UploadQueue {
             !job.revision,
             job.revision,
           );
-          if (!controller.signal.aborted)
+          if (!controller.signal.aborted) {
+            // Limit successful history in completion order, including retries.
+            // Failed or cancelled files are retained for an explicit retry.
+            this.completedIds.push(job.id);
+            if (this.completedIds.length > 100) {
+              const oldest = this.completedIds.shift();
+              this.jobs = this.jobs.filter((j) => j.id !== oldest);
+            }
             this.update(job.id, {
               status: "completed",
               loaded: job.size,
               file: null,
+              folder: undefined,
             });
+          }
         } catch (error) {
           if (!controller.signal.aborted)
             this.update(job.id, {

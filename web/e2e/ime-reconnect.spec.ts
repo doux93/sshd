@@ -192,3 +192,102 @@ test("split reconnect keeps the active pane and discards pending clipboard reads
   await expect.poll(() => sent(page)).toBe("右");
   await expect(right).toHaveAttribute("data-focused", "true");
 });
+
+test("split sessions keep the correct input channel through repeated reconnects and resizes", async ({
+  context,
+  app,
+  page,
+}) => {
+  const ids = [];
+  for (const name of ["后台", "工作", "对照"]) {
+    const h = await createHost(context.request, app, name);
+    ids.push((await connectHost(context.request, app, h.id)).id);
+  }
+  await page.addInitScript(
+    (ids) =>
+      localStorage.setItem(
+        "sshx.views.v2",
+        JSON.stringify({ ids, active: ids[1] }),
+      ),
+    ids,
+  );
+  await page.goto(app.url);
+  await page.getByRole("button", { name: "分屏", exact: true }).click();
+  await page
+    .getByRole("region", { name: "终端窗格 后台" })
+    .locator(".xterm-screen")
+    .click();
+  await page.getByRole("tab", { name: "对照", exact: true }).click();
+  const left = page.getByRole("region", { name: "终端窗格 工作" });
+  const right = page.getByRole("region", { name: "终端窗格 对照" });
+  await expect(left).toBeVisible();
+  await expect(right).toBeVisible();
+  await left.locator(".xterm-screen").click();
+  await page.keyboard.type("exit");
+  await page.keyboard.press("Enter");
+  const reconnect = page.getByRole("button", { name: "重新连接", exact: true });
+  await reconnect.click();
+  await expect(reconnect).toBeHidden();
+  await expect(left.locator(".xterm-helper-textarea")).toBeFocused();
+  await expect(right).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(3);
+  const replacement = await page.evaluate(
+    () => JSON.parse(localStorage.getItem("sshx.views.v2")!).active,
+  );
+  expect(replacement).toBeTruthy();
+  expect(ids).not.toContain(replacement);
+  const { compose, commit } = await ime(page);
+  let data = await sent(page);
+  const rounds = Number(process.env.SSHX_STABILITY_ROUNDS ?? 4);
+  expect(Number.isSafeInteger(rounds) && rounds >= 2 && rounds <= 500).toBe(
+    true,
+  );
+  test.setTimeout(45000 + rounds * 4000);
+  for (let i = 1; i <= rounds; i++) {
+    await page.setViewportSize(
+      i % 2 ? { width: 1100, height: 700 } : { width: 1440, height: 900 },
+    );
+    const pane = i % 2 ? right : left;
+    await pane.locator(".xterm-screen").click();
+    await compose("shangci");
+    const restore = await interrupt(page);
+    await expect(
+      page.getByText("终端重连中，输入已暂停", { exact: true }),
+    ).toHaveCount(2);
+
+    await restore();
+    await expect(pane.locator(".xterm-helper-textarea")).toBeFocused();
+    await compose("zhongwen");
+    await commit("中文" + i);
+    data = (data + "中文" + i).slice(-4000);
+    await expect.poll(() => sent(page)).toBe(data);
+    const destination = await page.evaluate(() => {
+      const trace = (window as any).__sshxTest;
+      return trace.controls
+        .map((s: string) => JSON.parse(s))
+        .reverse()
+        .find((m: any) => m.channelId === trace.lastInputChannel)?.sessionId;
+    });
+    expect(destination).toBe(i % 2 ? ids[2] : replacement);
+    if (i % 10 === 0) console.log("Verified reconnects", i);
+  }
+  await left.locator(".xterm-screen").click();
+  await page.getByRole("button", { name: "常用命令", exact: true }).click();
+  await page.getByLabel("命令名称").fill("临时测试");
+  const resume = await interrupt(page);
+  await resume();
+  await expect(page.getByLabel("命令名称")).toBeFocused();
+  await expect(page.getByLabel("命令名称")).toHaveValue("临时测试");
+  await page.keyboard.press("Escape");
+  await expect(left.locator(".xterm-helper-textarea")).toBeFocused();
+  await left.locator(".xterm-screen").click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  const box = await menu.boundingBox();
+  const viewport = page.viewportSize()!;
+  expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
+  await page.getByRole("menuitem", { name: "恢复键盘输入" }).click();
+  await expect(left.locator(".xterm-helper-textarea")).toBeFocused();
+  expect(await sent(page)).toBe(data);
+});
