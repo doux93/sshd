@@ -127,9 +127,15 @@ export const TerminalView = forwardRef<
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = terminalTheme(theme);
   }, [theme]);
+  const focusRequest = useAppStore((st) => st.terminalFocusRequest);
   useEffect(() => {
-    if (focusOnMount && !requestedReadOnly) termRef.current?.focus();
-  }, [focusOnMount, requestedReadOnly]);
+    if (
+      focusOnMount &&
+      !requestedReadOnly &&
+      !termRef.current?.options.disableStdin
+    )
+      termRef.current?.focus();
+  }, [focusOnMount, requestedReadOnly, focusRequest]);
   const containerRef = useRef<HTMLDivElement>(null);
   const mode = sizeMode ?? "negotiate";
   const readOnly = requestedReadOnly || mode === "passive";
@@ -137,6 +143,8 @@ export const TerminalView = forwardRef<
     (st) => st.sessions.find((s) => s.id === sessionId)?.target ?? "",
   );
 
+  const inputGeneration = useRef(0);
+  const [inputPaused, setInputPaused] = useState(false);
   const [paste, setPaste] = useState<{ id: string; text: string } | null>(null);
   function finishPaste(send: boolean) {
     setPaste(null);
@@ -145,6 +153,7 @@ export const TerminalView = forwardRef<
       send &&
       paste?.id === sessionId &&
       !readOnly &&
+      !termRef.current?.options.disableStdin &&
       st.activeId === sessionId &&
       st.sessions.some((s) => s.id === sessionId && s.state === "active")
     ) {
@@ -232,14 +241,32 @@ export const TerminalView = forwardRef<
     // Intercept paste before xterm consumes it, including a trailing Enter.
     const previewPaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData("text/plain") ?? "";
-      if (!readOnly && !/[\r\n\u2028\u2029]/u.test(text)) return;
+      if (!term.options.disableStdin && !/[\r\n\u2028\u2029]/u.test(text))
+        return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (!readOnly)
+      if (!term.options.disableStdin)
         setPaste({ id: sessionId, text: text.replace(/\r\n?/g, "\n") });
     };
     container.addEventListener("paste", previewPaste, true);
     term.open(container);
+    const input = term.textarea!;
+    input.readOnly = readOnly;
+    setInputPaused(false);
+    let suspended = false;
+    const suspend = () => {
+      if (suspended || readOnly) return;
+      suspended = true;
+      inputGeneration.current++;
+      setPaste(null);
+      // Blurring can commit pending IME text. Block xterm output first and
+      // keep the native textarea read-only until this channel is attached.
+      term.options.disableStdin = true;
+      term.blur();
+      input.value = "";
+      input.readOnly = true;
+      setInputPaused(true);
+    };
     // Passive/mobile viewers favor reliable text rendering over GPU throughput.
     // WebGL can render blank at high DPR even after replay bytes have arrived.
     if (mode !== "passive") {
@@ -263,8 +290,26 @@ export const TerminalView = forwardRef<
       term.rows,
       {
         onData: (data) => term.write(data),
-        onReset: () => term.write("\x1bc"),
+        onSuspend: suspend,
+        onReset: () => {
+          term.write("\x1bc");
+          if (!suspended) return;
+          suspended = false;
+          // Clicking a disconnected terminal may have focused its read-only
+          // textarea. Re-enter it as an editable field for the Windows IME.
+          term.blur();
+          input.readOnly = false;
+          term.options.disableStdin = false;
+          setInputPaused(false);
+          if (
+            document.activeElement === document.body &&
+            !document.querySelector("dialog[open], [role=menu]") &&
+            useAppStore.getState().activeId === sessionId
+          )
+            term.focus();
+        },
         onClosed: () => {
+          suspend();
           // Only mark the tab "closed" — don't write "[会话已结束]" into
           // the terminal. The closed tab shows a grey dot + tab text;
           // writing red text into the terminal leaves it visible after a
@@ -367,9 +412,19 @@ export const TerminalView = forwardRef<
       }
     });
 
-    if (!readOnly && focusOnMount) term.focus();
+    if (
+      !readOnly &&
+      focusOnMount &&
+      !suspended &&
+      !document.activeElement?.matches(
+        "input, textarea:not(.xterm-helper-textarea), [contenteditable=true]",
+      ) &&
+      !document.querySelector("dialog[open], [role=menu]")
+    )
+      term.focus();
 
     return () => {
+      inputGeneration.current++;
       container.removeEventListener("paste", previewPaste, true);
       ro?.disconnect();
       unsubFont();
@@ -389,6 +444,7 @@ export const TerminalView = forwardRef<
     if (!term) return;
     // On bubble xterm has already highlighted the word under the pointer.
     const selection = term.getSelection();
+    const generation = inputGeneration.current;
     useAppStore.getState().setActive(sessionId);
     menu.show(
       e,
@@ -410,13 +466,15 @@ export const TerminalView = forwardRef<
         },
         {
           label: "粘贴",
-          disabled: readOnly,
+          disabled: readOnly || inputPaused,
           onClick: async () => {
             try {
               const text = await navigator.clipboard.readText();
               const state = useAppStore.getState();
               if (
                 !text ||
+                generation !== inputGeneration.current ||
+                term.options.disableStdin ||
                 termRef.current !== term ||
                 state.activeId !== sessionId ||
                 !state.sessions.some(
@@ -449,6 +507,15 @@ export const TerminalView = forwardRef<
         },
         { label: "搜索终端", onClick: openSearch },
         {
+          label: "恢复键盘输入",
+          disabled: readOnly || inputPaused,
+          onClick: () => {
+            if (termRef.current !== term || term.options.disableStdin) return;
+            term.blur();
+            term.focus();
+          },
+        },
+        {
           label: "复制连接地址",
           onClick: async () => {
             try {
@@ -466,6 +533,14 @@ export const TerminalView = forwardRef<
   return (
     <div className="relative h-full w-full">
       {menu.node}
+      {inputPaused && !readOnly && (
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-2 right-2 z-10 rounded-md bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-amber-300 shadow"
+        >
+          终端重连中，输入已暂停
+        </div>
+      )}
       {paste && paste.id === sessionId && (
         <Modal
           kind="alertdialog"

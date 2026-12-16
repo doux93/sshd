@@ -218,6 +218,7 @@ printf '%s' "$port"
     const workspaceFeatures = dailyFeatures && packageVersion !== '0.3.3-beta.1';
     const beta3 = workspaceFeatures && packageVersion !== '0.3.3-beta.2';
     const beta4 = beta3 && packageVersion !== '0.3.3-beta.3';
+    const beta5 = beta4 && packageVersion !== '0.3.3-beta.4';
     if (dailyFeatures) {
       // The isolated sshd is both the gateway and the endpoint on its own loopback.
       const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
@@ -402,6 +403,10 @@ printf '%s' "$port"
     await ok('/nodes/' + keyNode.id, { method: 'DELETE' });
     check('Windows private-key path with Chinese characters/spaces authenticates to Linux');
 
+    if (beta5) {
+      await page.locator('.xterm-screen').click();
+      await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+    }
     for (const socket of proxySockets) socket.destroy();
     await until(async () => (await json('/sessions')).find(s => s.id === session.id)?.state === 'closed', 'Broken SSH connection not detected');
     if (dailyFeatures) {
@@ -420,6 +425,28 @@ printf '%s' "$port"
     terminal = await attach(session.id);
     assert.deepEqual(await measure(terminal, 'NETWORK'), original);
     check('Actual SSH TCP interruption and resume preserve shell PID, background job PID, environment and directory');
+
+    if (beta5) {
+      // Inspect the UTF-8 bytes read by the resumed shell, independent of its
+      // locale and fonts. CDP drives Chromium IME events, not the OS switcher.
+      const input = page.locator('.xterm-helper-textarea');
+      await expect(input).toBeEditable();
+      await expect(input).toBeFocused();
+      terminal.send("printf '\\nIME_%s\\n' READY; IFS= read -r line && printf '\\nIME_HEX:%s\\n' \"$(printf '%s' \"$line\" | od -An -tx1 | tr -d ' \\n')\"; unset line");
+      await until(() => terminal.output.includes('IME_READY'), 'Linux input receiver did not start');
+      const cdp = await page.context().newCDPSession(page);
+      const text = '中文输入';
+      const before = browserInput.sentBytes;
+      await cdp.send('Input.imeSetComposition', { text: 'zhongwen', selectionStart: 8, selectionEnd: 8 });
+      await expect(page.locator('.composition-view.active')).toHaveText('zhongwen');
+      assert.equal(browserInput.sentBytes, before, 'Uncommitted composition reached SSH');
+      await cdp.send('Input.insertText', { text });
+      await until(() => browserInput.input.endsWith(text), 'Chromium did not commit Chinese text');
+      await page.keyboard.press('Enter');
+      await until(() => terminal.output.includes('IME_HEX:' + Buffer.from(text).toString('hex')), 'Incorrect UTF-8 after tmux recovery');
+      await cdp.detach();
+      check('Windows Chromium IME composition after SSH recovery delivers Chinese text to the resumed Linux shell');
+    }
 
     const previousToken = url.searchParams.get('token');
     await stopApp();

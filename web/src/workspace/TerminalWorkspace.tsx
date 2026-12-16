@@ -20,14 +20,27 @@ export function TerminalWorkspace() {
   const open = openIds
     .map((id) => sessions.find((s) => s.id === id))
     .filter((s) => !!s);
+  const previousIds = useRef(openIds);
   const validPair = pair.filter((id) => openIds.includes(id));
   useEffect(() => {
+    const before = previousIds.current;
+    previousIds.current = openIds;
     if (!split) return;
     if (openIds.length < 2) {
       setSplit(false);
       return;
     }
-    if (activeId && !validPair.includes(activeId)) {
+    if (validPair.length === 1) {
+      // A reconnect changes the session id. Preserve the other pane even when
+      // there are more tabs before it in the tab bar.
+      const other = validPair[0];
+      const next =
+        activeId && activeId !== other
+          ? activeId
+          : (openIds.find((id) => id !== other && !before.includes(id)) ??
+            openIds.find((id) => id !== other)!);
+      setPair(pair.map((id) => (id === other ? other : next)));
+    } else if (activeId && !validPair.includes(activeId)) {
       const other =
         validPair.find((_, i) => i !== focused) ??
         openIds.find((id) => id !== activeId)!;

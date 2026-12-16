@@ -134,6 +134,7 @@ test("reset precedes replay on reconnect and slow-subscriber reset reattaches", 
   const seen = [];
   const id = c.attach("one", 80, 24, {
     onReset: () => seen.push("reset"),
+    onSuspend: () => seen.push("paused"),
     onData: () => seen.push("data"),
     onClosed: () => seen.push("closed"),
     onSize() {},
@@ -143,9 +144,14 @@ test("reset precedes replay on reconnect and slow-subscriber reset reattaches", 
   ws.open();
   ws.message(JSON.stringify({ type: "attached", channelId: id }));
   ws.message(new Uint8Array([id, 65]).buffer);
-  assert.deepEqual(seen, ["reset", "data"]);
+  assert.deepEqual(seen, ["paused", "reset", "data"]);
   ws.message(JSON.stringify({ type: "channel-reset", channelId: id }));
   assert.equal(JSON.parse(ws.sent.at(-1)).type, "attach");
+  assert.equal(seen.at(-1), "paused");
+  ws.message(JSON.stringify({ type: "attached", channelId: id }));
+  assert.equal(seen.at(-1), "reset");
+  ws.close();
+  assert.equal(seen.at(-1), "paused");
   assert.ok(!seen.includes("closed"));
 });
 test("disconnect cancels queued reconnect; repeated connect opens one socket", () => {

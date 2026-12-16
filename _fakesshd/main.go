@@ -117,7 +117,10 @@ func serve(c net.Conn, cfg *ssh.ServerConfig, root string) {
 					req.Reply(true, nil)
 				case "shell":
 					req.Reply(true, nil)
-					go fakeShell(ch, ch, root)
+					go func() {
+						defer ch.Close()
+						fakeShell(ch, ch, root)
+					}()
 				case "subsystem":
 					var payload struct{ Name string }
 					if ssh.Unmarshal(req.Payload, &payload) != nil || payload.Name != "sftp" {
@@ -195,6 +198,8 @@ func fakeShell(in io.Reader, out io.Writer, root string) {
 			}
 			cwd = cleanPath(target)
 			fmt.Fprintf(out, "\x1b]7;file://localhost%s\x07", cwd)
+		case line == "exit":
+			return
 		case line == "pwd":
 			fmt.Fprintf(out, "%s\r\n", cwd)
 		default:

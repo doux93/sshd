@@ -1,0 +1,194 @@
+import type { Page } from "@playwright/test";
+import {
+  test,
+  expect,
+  loginAPI,
+  createHost,
+  connectHost,
+  watchSockets,
+} from "./fixtures";
+
+test.use({ serverGroup: "ime-reconnect" });
+test.beforeEach(async ({ context, app, page }, info) => {
+  test.skip(info.project.name !== "desktop", "Desktop keyboard and IME");
+  await loginAPI(context.request, app);
+  await watchSockets(page);
+});
+
+const sent = (page: Page) =>
+  page.evaluate(() => (window as any).__sshxTest.sent);
+const received = (page: Page) =>
+  page.evaluate(() => (window as any).__sshxTest.received);
+async function ime(page: Page) {
+  // Exercise Chromium's composition lifecycle, including the pre-edit string,
+  // instead of setting textarea.value or pasting the final text.
+  const cdp = await page.context().newCDPSession(page);
+  return {
+    compose: (text: string) =>
+      cdp.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      }),
+    commit: (text: string) => cdp.send("Input.insertText", { text }),
+  };
+}
+async function interrupt(page: Page) {
+  await page.context().setOffline(true);
+  await page.evaluate(() => (window as any).__sshxTest.sockets.at(-1).close());
+  const paused = page.getByText("终端重连中，输入已暂停", { exact: true });
+  await expect(paused.first()).toBeVisible();
+  return async () => {
+    await page.context().setOffline(false);
+    await expect(paused).toHaveCount(0);
+  };
+}
+
+test("reconnect discards unfinished pinyin and restores Chinese composition without taking focus from search", async ({
+  page,
+  context,
+  app,
+}) => {
+  const host = await createHost(context.request, app, "中文重连");
+  await connectHost(context.request, app, host.id);
+  await page.goto(app.url + "/?node=" + host.id);
+  await expect.poll(() => received(page)).toContain(" $ ");
+  const input = page.locator(".xterm-helper-textarea");
+  const { compose, commit } = await ime(page);
+  await expect(input).toBeFocused();
+  await compose("nihao");
+  await commit("你好");
+  await expect.poll(() => sent(page)).toBe("你好");
+  await compose("pinyin");
+  await expect(page.locator(".composition-view.active")).toHaveText("pinyin");
+  const restore = await interrupt(page);
+  await expect(input).not.toBeEditable();
+  await expect(input).toHaveValue("");
+  await expect(page.locator(".composition-view.active")).toHaveCount(0);
+  await page.locator(".xterm-screen").click();
+  await page.keyboard.type("offline");
+  await restore();
+  await expect(input).toBeEditable();
+  await expect(input).toBeFocused();
+  await page.keyboard.press("x");
+  await compose("chonglian");
+  await commit("重连");
+  await expect.poll(() => sent(page)).toBe("你好x重连");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => received(page)).toContain("你好x重连");
+  await page.keyboard.press("Control+Shift+f");
+  const search = page.getByLabel("搜索内容");
+  await search.fill("中文查询");
+  const again = await interrupt(page);
+  await again();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("中文查询");
+  await search.press("Escape");
+  await page.locator(".xterm-screen").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "恢复键盘输入" }).click();
+  await expect(input).toBeFocused();
+  await compose("shuru");
+  await commit("输入");
+  await expect.poll(() => sent(page)).toBe("你好x重连\r输入");
+});
+
+test("manual SSH reconnect reuses the pinned tab and common controls return keyboard focus", async ({
+  page,
+  context,
+  app,
+}) => {
+  const host = await createHost(context.request, app, "手动重连");
+  const old = await connectHost(context.request, app, host.id);
+  await page.goto(app.url + "/?node=" + host.id);
+  await expect.poll(() => received(page)).toContain(" $ ");
+  const tab = page.getByRole("tab", { name: "手动重连", exact: true });
+  await tab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "固定标签", exact: true }).click();
+  await page.locator(".xterm-screen").click();
+  const before = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("sshx.views.v2")!),
+  );
+  expect(before.ids[0]).toBe(old.id);
+  await page.keyboard.type("exit");
+  await page.keyboard.press("Enter");
+  const reconnect = page.getByRole("button", { name: "重新连接", exact: true });
+  await reconnect.click();
+  await expect(reconnect).toBeHidden();
+  await expect(tab).toHaveCount(1);
+  await expect(page.getByLabel("取消固定 手动重连")).toBeVisible();
+  const input = page.locator(".xterm-helper-textarea");
+  await expect(input).toBeFocused();
+  const views = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("sshx.views.v2")!),
+  );
+  expect(views.ids).toEqual([views.active, ...before.ids.slice(1)]);
+  expect(views.active).not.toBe(old.id);
+  const { compose, commit } = await ime(page);
+  await compose("zhongwen");
+  await commit("中文");
+  await expect.poll(() => sent(page)).toBe("exit\r中文");
+  await tab.click();
+  await expect(input).toBeFocused();
+  await page.getByRole("button", { name: "常用命令", exact: true }).click();
+  await page.getByRole("button", { name: "关闭常用命令" }).click();
+  await expect(input).toBeFocused();
+  await page.getByRole("button", { name: "文件", exact: true }).click();
+  await expect(page.getByLabel("远端目录")).toHaveValue(/\/remote$/);
+  await page.getByRole("button", { name: "收起文件面板", exact: true }).click();
+  await expect(input).toBeFocused();
+  await compose("shuru");
+  await commit("输入");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => received(page)).toContain("中文输入");
+});
+
+test("split reconnect keeps the active pane and discards pending clipboard reads", async ({
+  page,
+  context,
+  app,
+}) => {
+  const ids = [];
+  for (const name of ["左侧", "右侧"]) {
+    const host = await createHost(context.request, app, name);
+    ids.push((await connectHost(context.request, app, host.id)).id);
+  }
+  await page.addInitScript(
+    (ids) =>
+      localStorage.setItem(
+        "sshx.views.v2",
+        JSON.stringify({ ids, active: ids[0] }),
+      ),
+    ids,
+  );
+  await page.goto(app.url);
+  await page.getByRole("button", { name: "分屏", exact: true }).click();
+  const right = page.getByRole("region", { name: "终端窗格 右侧" });
+  await right.locator(".xterm-screen").click({ button: "right" });
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        readText: () =>
+          new Promise((resolve) => {
+            (window as any).resolvePaste = resolve;
+          }),
+      },
+    }),
+  );
+  await page.getByRole("menuitem", { name: "粘贴", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => typeof (window as any).resolvePaste))
+    .toBe("function");
+  const restore = await interrupt(page);
+  await expect(
+    page.getByText("终端重连中，输入已暂停", { exact: true }),
+  ).toHaveCount(2);
+  await restore();
+  await expect(right.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.evaluate(() => (window as any).resolvePaste("STALE"));
+  const { compose, commit } = await ime(page);
+  await compose("you");
+  await commit("右");
+  await expect.poll(() => sent(page)).toBe("右");
+  await expect(right).toHaveAttribute("data-focused", "true");
+});
