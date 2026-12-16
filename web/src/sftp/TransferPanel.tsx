@@ -27,7 +27,7 @@ export function TransferPanel({ onClose }: { onClose(): void }) {
           <p className="mt-1 text-xs text-slate-400">
             {paused
               ? "当前文件传完后暂停。点击继续可恢复排队任务。"
-              : "收起面板后继续上传。刷新或关闭网页将丢失队列。"}
+              : "收起后继续上传，保留最近 100 条成功记录。刷新或关闭网页将丢失队列。"}
           </p>
         </div>
         <button

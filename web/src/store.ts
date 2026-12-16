@@ -77,7 +77,11 @@ export interface HostKeyPrompt {
 
 interface AppState {
   recoveries: RecoveryInfo[];
-  recoverTerminal(id: string, action: "resume" | "terminate"): Promise<void>;
+  recoverTerminal(
+    id: string,
+    action: "resume" | "terminate",
+    replaceId?: string,
+  ): Promise<void>;
   sessions: SessionInfo[];
   openIds: string[];
   favorites: string[];
@@ -362,9 +366,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const attempt = async (accepts: Record<string, string>): Promise<void> => {
       try {
         const info = await api.connectNode(nodeId, { accepts });
-        await get().refresh();
         if (replaceId) get().replaceRecoveredView(replaceId, info);
-        else get().setActive(info.id);
+        await get().refresh();
+        if (!replaceId) get().setActive(info.id);
         const recent = { ...get().recent, [nodeId]: Date.now() };
         writePreference("recent", recent);
         set({
@@ -395,7 +399,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await attempt({});
   },
 
-  recoverTerminal: async (id, action) => {
+  recoverTerminal: async (id, action, replaceId) => {
     if (get().connecting) return;
     const rec = get().recoveries.find((r) => r.id === id);
     set({
@@ -410,8 +414,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           action === "resume"
             ? await api.resumeRecovery(id, accepts)
             : await api.terminateRecovery(id, accepts);
+        // A refresh may prune the old session. Replace its open view first,
+        // respecting any tab switch or close while the request was pending.
+        if (result && replaceId) get().replaceRecoveredView(replaceId, result);
         await get().refresh();
-        if (result) get().openRecovered(result);
+        if (result && !replaceId) get().openRecovered(result);
         set({ hostKeyPrompt: null, connecting: false, connectingNodeId: null });
       } catch (error) {
         if (
@@ -451,11 +458,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   reconnectClosedSession: async (id) => {
     const s = get().sessions.find((x) => x.id === id);
     if (!s || !s.nodeId || s.state !== "closed") return;
-    if (s.recoveryId) await get().recoverTerminal(s.recoveryId, "resume");
-    else
-      await get().connectNode(
-        s.nodeId,
-        get().openIds.includes(id) ? id : undefined,
-      );
+    const replaceId = get().openIds.includes(id) ? id : undefined;
+    if (s.recoveryId)
+      await get().recoverTerminal(s.recoveryId, "resume", replaceId);
+    else await get().connectNode(s.nodeId, replaceId);
   },
 }));

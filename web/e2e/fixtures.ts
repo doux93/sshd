@@ -209,6 +209,7 @@ export async function watchSockets(page: Page) {
     const state = {
       sockets: [] as WebSocket[],
       binary: 0,
+      lastInputChannel: -1,
       sent: "",
       received: "",
       controls: [] as string[],
@@ -235,6 +236,7 @@ export async function watchSockets(page: Page) {
               : ArrayBuffer.isView(data)
                 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
                 : null;
+          if (bytes) state.lastInputChannel = bytes[0];
           if (bytes)
             state.sent = (
               state.sent + new TextDecoder().decode(bytes.subarray(1))

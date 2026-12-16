@@ -239,7 +239,11 @@ export const TerminalView = forwardRef<
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";
     // Intercept paste before xterm consumes it, including a trailing Enter.
+    const invalidateClipboard = () => {
+      inputGeneration.current++;
+    };
     const previewPaste = (e: ClipboardEvent) => {
+      invalidateClipboard();
       const text = e.clipboardData?.getData("text/plain") ?? "";
       if (!term.options.disableStdin && !/[\r\n\u2028\u2029]/u.test(text))
         return;
@@ -251,6 +255,11 @@ export const TerminalView = forwardRef<
     container.addEventListener("paste", previewPaste, true);
     term.open(container);
     const input = term.textarea!;
+    // A late clipboard permission response must not overwrite newer input
+    // or cross a focus change, even if the user returns to this pane.
+    const invalidateOn = ["blur", "keydown", "compositionstart", "input"];
+    for (const event of invalidateOn)
+      input.addEventListener(event, invalidateClipboard, true);
     input.readOnly = readOnly;
     setInputPaused(false);
     let suspended = false;
@@ -425,6 +434,8 @@ export const TerminalView = forwardRef<
 
     return () => {
       inputGeneration.current++;
+      for (const event of invalidateOn)
+        input.removeEventListener(event, invalidateClipboard, true);
       container.removeEventListener("paste", previewPaste, true);
       ro?.disconnect();
       unsubFont();
@@ -444,7 +455,6 @@ export const TerminalView = forwardRef<
     if (!term) return;
     // On bubble xterm has already highlighted the word under the pointer.
     const selection = term.getSelection();
-    const generation = inputGeneration.current;
     useAppStore.getState().setActive(sessionId);
     menu.show(
       e,
@@ -468,15 +478,20 @@ export const TerminalView = forwardRef<
           label: "粘贴",
           disabled: readOnly || inputPaused,
           onClick: async () => {
+            // The menu has now restored focus to its originating terminal.
+            const generation = ++inputGeneration.current;
+            const stillHere = () =>
+              generation === inputGeneration.current &&
+              termRef.current === term &&
+              document.activeElement === term.textarea &&
+              !term.options.disableStdin &&
+              useAppStore.getState().activeId === sessionId;
             try {
               const text = await navigator.clipboard.readText();
               const state = useAppStore.getState();
               if (
                 !text ||
-                generation !== inputGeneration.current ||
-                term.options.disableStdin ||
-                termRef.current !== term ||
-                state.activeId !== sessionId ||
+                !stillHere() ||
                 !state.sessions.some(
                   (s) => s.id === sessionId && s.state === "active",
                 )
@@ -492,6 +507,7 @@ export const TerminalView = forwardRef<
                 term.paste(text);
               }
             } catch {
+              if (!stillHere()) return;
               useAppStore
                 .getState()
                 .setError("无法读取剪贴板，请用 Ctrl+V 粘贴。");

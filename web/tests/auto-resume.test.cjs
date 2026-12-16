@@ -172,3 +172,37 @@ test("workspace honors previous order, rejects unknown identities and restores f
   await restoreSelected(plan.rows, plan.active, controller.signal, () => {});
   assert.equal(calls.length, 3);
 });
+
+test("late manual tmux resume respects switching and closing the original tab", async () => {
+  for (const action of ["switch", "close", "stay"]) {
+    const { api, store, recovered, watcher } = setup();
+    watcher.stop();
+    const old = { ...recovered, id: "a", state: "closed", nodeId: "host" };
+    const other = { id: "b", state: "active" };
+    api.listSessions = async () => [old, other];
+    await store.getState().refresh();
+    store.getState().setActive("b");
+    store.getState().setActive("a");
+    if (action !== "close") store.getState().pinView("a");
+    let finish;
+    api.resumeRecovery = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const pending = store.getState().reconnectClosedSession("a");
+    if (action === "switch") store.getState().setActive("b");
+    if (action === "close") store.getState().closeView("a");
+    api.listSessions = async () => [other, recovered];
+    finish(recovered);
+    await pending;
+    assert.equal(store.getState().activeId, action === "stay" ? "new" : "b");
+    assert.deepEqual(
+      [...store.getState().openIds],
+      action === "close" ? ["b"] : ["new", "b"],
+    );
+    assert.deepEqual(
+      [...store.getState().pinned],
+      action === "close" ? [] : ["new"],
+    );
+  }
+});

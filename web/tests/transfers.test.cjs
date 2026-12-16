@@ -237,3 +237,39 @@ test("pin, reorder and reopen preserve background sessions and keyboard order", 
     ...s.getState().openIds,
   ]);
 });
+
+test("immediate retry after cancel waits for the old request to settle", async () => {
+  const { UploadQueue } = fixture().load("src/sftp/transfers.ts");
+  const requests = [];
+  const q = new UploadQueue(
+    (...args) => new Promise((resolve) => requests.push({ args, resolve })),
+  );
+  q.enqueue("a", "host", "/", [file("retry")]);
+  const id = q.getSnapshot()[0].id;
+  q.cancel(id);
+  q.retry(id);
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].args[4].aborted);
+  requests[0].resolve();
+  await tick();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].args[1], "/retry");
+  requests[1].resolve();
+  await tick();
+  assert.equal(q.getSnapshot()[0].status, "completed");
+});
+test("repeated uploads bound completed history without discarding failed jobs", async () => {
+  const { UploadQueue } = fixture().load("src/sftp/transfers.ts");
+  const q = new UploadQueue(async (_, path) => {
+    if (path === "/keep") throw Error("offline");
+  });
+  q.enqueue("a", "host", "/", [file("keep")]);
+  for (let i = 0; i < 105; i++) {
+    q.enqueue("a", "host", "/", [file(String(i))]);
+    await tick();
+  }
+  const jobs = q.getSnapshot();
+  assert.equal(jobs.filter((j) => j.status === "completed").length, 100);
+  assert.equal(jobs.at(-1).name, "104");
+  assert.equal(jobs[0].file.name, "keep");
+});

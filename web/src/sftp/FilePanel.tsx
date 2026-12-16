@@ -98,12 +98,21 @@ export function FilePanel({
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setListingError] = useState<{
+    message: string;
+    target?: string;
+    index?: number;
+  } | null>(null);
+  function setLoadError(message: string) {
+    setListingError({ message });
+  }
   const [filter, setFilter] = useState("");
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const currentPath = useRef(".");
   const pendingPath = useRef<string | null>(null);
+  // Track navigation separately from background refreshes of this folder.
+  const navigation = useRef(0);
   const [follow, setFollow] = useState(initial?.follow ?? true);
   useEffect(() => {
     if (!ready) return;
@@ -116,9 +125,10 @@ export function FilePanel({
   const load = useCallback(
     async (target: string, index?: number) => {
       const current = ++generation.current;
+      if (target !== currentPath.current) navigation.current++;
       pendingPath.current = target;
       setLoading(true);
-      setLoadError("");
+      setListingError(null);
       try {
         const res = await api.listFiles(sessionId, target);
         if (current !== generation.current) return;
@@ -150,9 +160,11 @@ export function FilePanel({
         setEntries(res.entries);
       } catch (err) {
         if (current === generation.current) {
-          setLoadError(
-            `无法打开 ${target}：${err instanceof Error ? err.message : String(err)}`,
-          );
+          setListingError({
+            message: `无法打开 ${target}：${err instanceof Error ? err.message : String(err)}`,
+            target,
+            index,
+          });
           setDraftPath(currentPath.current);
         }
       } finally {
@@ -218,6 +230,7 @@ export function FilePanel({
       setLoadError("请等待目录加载成功后再上传。");
       return;
     }
+    const origin = navigation.current;
     const list = Array.from(files);
     if (directory) {
       try {
@@ -254,12 +267,12 @@ export function FilePanel({
             `${path.replace(/\/+$/, "")}/${f.name}`,
           );
           if (!mounted.current) return;
+          if (origin !== navigation.current || currentPath.current !== path)
+            throw Error("目录已变化，请重新选择。");
           if (!/^[a-f0-9]{64}$/.test(revision))
             throw Error("远端文件校验失败，请刷新。");
           revisions.set(f.name, revision);
         }
-        if (currentPath.current !== path)
-          throw Error("目录已变化，请重新选择。");
         if (
           !window.confirm(
             `覆盖 ${target} · ${path} 中 ${existing.length} 个同名文件？\n${existing
@@ -313,15 +326,15 @@ export function FilePanel({
   }
 
   const remove = async (entry: FileEntry) => {
-    const target = `${path.replace(/\/+$/, "")}/${entry.name}`;
+    const filename = full(entry.name);
     if (
       !window.confirm(
-        `删除 ${entry.isLink ? "符号链接（仅删除链接）" : entry.isDir ? "目录(含全部内容)" : "文件"}「${entry.name}」?`,
+        `删除 ${entry.isLink ? "符号链接（仅删除链接）" : entry.isDir ? "目录(含全部内容)" : "文件"}「${target} · ${filename}」？`,
       )
     )
       return;
     try {
-      await api.deleteFile(sessionId, target, entry.isDir);
+      await api.deleteFile(sessionId, filename, entry.isDir);
       refresh(path);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -329,7 +342,10 @@ export function FilePanel({
   };
 
   const rename = async (entry: FileEntry) => {
-    const next = window.prompt("重命名为", entry.name);
+    const next = window.prompt(
+      `${target} · ${full(entry.name)}\n重命名为`,
+      entry.name,
+    );
     if (!next || next === entry.name) return;
     if (!validSegment(next)) {
       setLoadError("名称不能包含路径分隔符或特殊目录。");
@@ -694,14 +710,23 @@ export function FilePanel({
       )}
       {loadError && (
         <div role="alert" className="file-error">
-          <span>{loadError}</span>
-          <button
-            className="toolbar-button"
-            onClick={() => load(path)}
-            disabled={loading}
-          >
-            重试
-          </button>
+          <span>{loadError.message}</span>
+          {loadError.target !== undefined ? (
+            <button
+              className="toolbar-button"
+              onClick={() => load(loadError.target!, loadError.index)}
+              disabled={loading}
+            >
+              重试
+            </button>
+          ) : (
+            <button
+              className="toolbar-button"
+              onClick={() => setListingError(null)}
+            >
+              知道了
+            </button>
+          )}
         </div>
       )}
       {pending > 0 && (
