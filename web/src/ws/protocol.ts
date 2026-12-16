@@ -8,6 +8,7 @@ import { getToken } from "../api/client";
 export interface ChannelHandlers {
   onData(data: Uint8Array): void;
   onClosed(): void;
+  onSuspend?(): void;
   onReset(): void;
   /**
    * The PTY geometry the terminal must render at. It is not necessarily this
@@ -88,6 +89,10 @@ export class WsClient {
   private closedByUser = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
+  private suspendChannels() {
+    for (const att of this.attachments.values()) att.handlers.onSuspend?.();
+  }
+
   connect(): void {
     if (this.ws && this.ws.readyState !== WebSocket.CLOSED) return;
     this.closedByUser = false;
@@ -143,6 +148,7 @@ export class WsClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.suspendChannels();
       if (!this.closedByUser) {
         this.updateStatus("reconnecting");
         this.reconnectTimer = setTimeout(() => {
@@ -156,6 +162,7 @@ export class WsClient {
 
   disconnect(): void {
     this.closedByUser = true;
+    this.suspendChannels();
     this.updateStatus("disconnected");
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
@@ -193,7 +200,8 @@ export class WsClient {
       case "channel-reset": {
         const channelId = msg.channelId ?? -1;
         const att = this.attachments.get(channelId);
-        if (att)
+        if (att) {
+          att.handlers.onSuspend?.();
           this.sendControl({
             type: "attach",
             channelId,
@@ -203,6 +211,7 @@ export class WsClient {
             sizeMode: att.sizeMode,
             readOnly: att.readOnly,
           });
+        }
         break;
       }
       case "channel-closed": {
@@ -286,6 +295,7 @@ export class WsClient {
       handlers,
       readOnly,
     });
+    if (this.ws?.readyState !== WebSocket.OPEN) handlers.onSuspend?.();
     this.sendControl({
       type: "attach",
       sessionId,

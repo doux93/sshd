@@ -96,6 +96,7 @@ function Workbench({
   const [restore, setRestore] = useState(false);
   const [showAI, setShowAI] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
+  const commandTarget = useRef<string | null>(null);
   const transfers = useTransfers();
   const pendingTransfers = transfers.filter(isPending).length;
   useEffect(() => protectPendingUploads(uploadQueue, window), []);
@@ -168,6 +169,10 @@ function Workbench({
   const background = st.sessions.filter(
     (s) => s.state === "active" && !st.openIds.includes(s.id),
   ).length;
+  function closeFiles() {
+    setShowFiles(false);
+    if (active?.state === "active") st.setActive(active.id, true);
+  }
   function viewNode(id: string) {
     st.focusNode(id);
     setPanel(null);
@@ -316,7 +321,11 @@ function Workbench({
             className={`toolbar-button ${showCommands ? "selected" : ""}`}
             aria-label="常用命令"
             title="常用命令"
-            onClick={() => setShowCommands(true)}
+            onClick={(e) => {
+              // Keyboard navigation should still return to the invoking button.
+              commandTarget.current = e.detail ? st.activeId : null;
+              setShowCommands(true);
+            }}
           >
             <Icon name="star" size={15} />
             <span className="hidden lg:inline">常用命令</span>
@@ -363,7 +372,7 @@ function Workbench({
               <button
                 disabled={!active?.hasFiles}
                 className={`toolbar-button ${showFiles ? "selected" : ""}`}
-                onClick={() => setShowFiles(!showFiles)}
+                onClick={() => (showFiles ? closeFiles() : setShowFiles(true))}
               >
                 <Icon name="folder" size={15} />
                 文件
@@ -412,7 +421,7 @@ function Workbench({
                         key={active.id}
                         sessionId={active.id}
                         onTransfers={() => setPanel("transfers")}
-                        onClose={() => setShowFiles(false)}
+                        onClose={closeFiles}
                       />
                     </div>
                   </>
@@ -507,7 +516,16 @@ function Workbench({
         </div>
       )}
       {showCommands && (
-        <CommandLibrary onClose={() => setShowCommands(false)} />
+        <CommandLibrary
+          onClose={() => {
+            setShowCommands(false);
+            if (
+              active?.state === "active" &&
+              commandTarget.current === active.id
+            )
+              st.setActive(active.id, true);
+          }}
+        />
       )}
       <ConnectDialog />
       <NodeDialog />

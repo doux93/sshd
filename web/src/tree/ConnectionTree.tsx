@@ -134,7 +134,7 @@ export function ConnectionTree() {
               const session = st.sessions.find(
                 (s) => s.nodeId === n.id && s.state === "active",
               );
-              if (session) st.setActive(session.id);
+              if (session) st.setActive(session.id, true);
             }
           }}
           onDoubleClick={() => {

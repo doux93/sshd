@@ -117,7 +117,7 @@ export function SessionTabs({ open }: { open: SessionInfo[] }) {
               aria-selected={s.id === st.activeId}
               className="flex max-w-52 items-center gap-2 px-1 py-1 text-sm"
               title={`${s.target}${shortcut ? " · Alt+" + shortcut : ""} · 右键管理标签`}
-              onClick={() => st.setActive(s.id)}
+              onClick={() => st.setActive(s.id, true)}
             >
               <span
                 className={`status-dot ${s.state === "active" ? "bg-emerald-400" : "bg-slate-500"}`}

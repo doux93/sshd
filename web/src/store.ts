@@ -111,7 +111,8 @@ interface AppState {
   connecting: boolean;
   connectingNodeId: string | null;
 
-  setActive(id: string | null): void;
+  terminalFocusRequest: number;
+  setActive(id: string | null, refocus?: boolean): void;
   setQuickConnectOpen(open: boolean): void;
   setEditingNode(
     v: { node?: NodeInfo; template?: NodeInfo; parentId: string } | null,
@@ -123,7 +124,7 @@ interface AppState {
   refresh(): Promise<void>;
   refreshNodes(): Promise<void>;
   markClosed(id: string): void;
-  connectNode(nodeId: string): Promise<void>;
+  connectNode(nodeId: string, replaceId?: string): Promise<void>;
   reconnectClosedSession(id: string): Promise<void>;
 }
 
@@ -283,7 +284,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   connecting: false,
   connectingNodeId: null,
 
-  setActive: (id) => {
+  terminalFocusRequest: 0,
+  setActive: (id, refocus = false) => {
     const openIds =
       id && !get().openIds.includes(id)
         ? [...get().openIds, id]
@@ -291,6 +293,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     saveViews(openIds, id, get().sessions);
     set({
       activeId: id,
+      terminalFocusRequest: get().terminalFocusRequest + (refocus ? 1 : 0),
       openIds,
       closedViews: get().closedViews.filter((x) => x !== id),
     });
@@ -352,7 +355,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Connect to a saved node, driving the TOFU dialog when the server
   // answers 409. `accepts` accumulates across hops of a jump chain.
-  connectNode: async (nodeId) => {
+  connectNode: async (nodeId, replaceId) => {
     // Prevent double-clicks from stacking concurrent connects.
     if (get().connecting) return;
     set({ connecting: true, connectingNodeId: nodeId, error: null });
@@ -360,7 +363,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         const info = await api.connectNode(nodeId, { accepts });
         await get().refresh();
-        get().setActive(info.id);
+        if (replaceId) get().replaceRecoveredView(replaceId, info);
+        else get().setActive(info.id);
         const recent = { ...get().recent, [nodeId]: Date.now() };
         writePreference("recent", recent);
         set({
@@ -446,8 +450,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   // to reconnect to.
   reconnectClosedSession: async (id) => {
     const s = get().sessions.find((x) => x.id === id);
-    if (!s || !s.nodeId) return;
+    if (!s || !s.nodeId || s.state !== "closed") return;
     if (s.recoveryId) await get().recoverTerminal(s.recoveryId, "resume");
-    else await get().connectNode(s.nodeId);
+    else
+      await get().connectNode(
+        s.nodeId,
+        get().openIds.includes(id) ? id : undefined,
+      );
   },
 }));
