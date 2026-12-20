@@ -14,7 +14,7 @@
 
 ## 工作台怎么用
 
-[v0.3.3-beta.6 测试版](https://github.com/doux93/sshd/releases/tag/v0.3.3-beta.6) 修复延迟粘贴、保活终端抢焦点、文件目录重试和取消上传后立即重试的问题，详见[本轮稳定性排查](docs/STABILITY_AUDIT.md)。保留右键选词、`Ctrl+Shift+C` 复制、固定和拖动标签、主机分组与环境标识、文件多选与 ZIP 下载、上传覆盖校验、连接诊断和手动检查更新。Windows 本地模式默认启用托盘，右键可重新打开或退出，`--tray=false` 可关闭托盘。操作方法与界面截图见[快速开始](docs/QUICKSTART.md)。
+[v0.3.3-beta.7 测试版](https://github.com/doux93/sshd/releases/tag/v0.3.3-beta.7) 改进 Codex CLI 等交互终端的中文选字处理。若没有候选框，点工具栏“中文输入”，选字后点“插入终端”，再核对并按回车。保留右键选词、`Ctrl+Shift+C` 复制、固定和拖动标签、主机分组与环境标识、文件多选与 ZIP 下载、上传覆盖校验、连接诊断和手动检查更新。Windows 本地模式默认启用托盘，右键可重新打开或退出，`--tray=false` 可关闭托盘。操作方法与界面截图见[快速开始](docs/QUICKSTART.md)。
 
 需要跨工作台重启保留任务时，在主机高级设置开启“终端保活与恢复（tmux）”。远端需预装 tmux，默认关闭；恢复、断开保留、结束和忘记记录的区别见 [终端恢复指南](docs/TERMINAL_RECOVERY.md)。
 
