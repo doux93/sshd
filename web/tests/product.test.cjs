@@ -238,7 +238,6 @@ test("AI preview displays target, explanation and impact without executing", () 
   act(() => {
     tree = create(
       React.createElement(CtrlKBar, {
-        open: true,
         loading: false,
         error: "",
         onSubmit() {

@@ -26,7 +26,7 @@ export function TerminalSearch({
       aria-label="搜索终端输出"
       className="terminal-search"
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();

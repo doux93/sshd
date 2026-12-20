@@ -189,3 +189,40 @@ test("read-only attachment blocks input and retains permission on reconnect", ()
   b.sockets[1].open();
   assert.equal(JSON.parse(b.sockets[1].sent[0]).readOnly, true);
 });
+
+test("input respects the entire message budget and refuses a closing socket", () => {
+  const b = browser();
+  const { WsClient, maxInputBytes } = b.load("src/ws/protocol.ts");
+  const c = new WsClient();
+  c.connect();
+  const ws = b.sockets[0];
+  ws.open();
+  const id = c.attach("one", 80, 24, {
+    onReset() {},
+    onData() {},
+    onClosed() {},
+    onSize() {},
+  });
+  ws.message(JSON.stringify({ type: "attached", channelId: id }));
+  assert.equal(c.canSendInput(id), true);
+  c.sendInput(id, new Uint8Array(maxInputBytes));
+  assert.equal(ws.sent.at(-1).byteLength, 1 << 20);
+  const count = ws.sent.length;
+  c.sendInput(id, new Uint8Array(maxInputBytes + 1));
+  ws.readyState = 2;
+  assert.equal(c.canSendInput(id), false);
+  c.sendInput(id, new Uint8Array([65]));
+  assert.equal(ws.sent.length, count);
+});
+test("paste size reserves both bracketed paste markers and counts UTF-8 bytes", () => {
+  const b = browser();
+  b.context.TextEncoder = TextEncoder;
+  const { pasteTooLarge } = b.load("src/terminal/paste.ts");
+  const limit = (1 << 20) - 13;
+  assert.equal(pasteTooLarge("a".repeat(limit)), false);
+  assert.equal(pasteTooLarge("a".repeat(limit + 1)), true);
+  const boundary = "中".repeat(limit / 3);
+  assert.equal(pasteTooLarge(boundary), false);
+  assert.equal(pasteTooLarge(boundary + "a"), true);
+  assert.equal(pasteTooLarge("😀".repeat(Math.ceil(limit / 4))), true);
+});

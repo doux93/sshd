@@ -541,6 +541,7 @@ export function FilePanel({
             onFocus={() => setEditPath(true)}
             onBlur={() => setEditPath(false)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") {
                 setDraftPath(path);
                 e.currentTarget.blur();

@@ -18,7 +18,8 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { wsClient, type SizeMode } from "../ws/protocol";
+import { pasteSizeWarning, pasteTooLarge } from "./paste";
+import { maxInputBytes, wsClient, type SizeMode } from "../ws/protocol";
 import { Modal } from "../components/Modal";
 import { useAppStore } from "../store";
 import {
@@ -129,8 +130,20 @@ export const TerminalView = forwardRef<
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = terminalTheme(theme);
   }, [theme]);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const channelRef = useRef(0);
   const focusRequest = useAppStore((st) => st.terminalFocusRequest);
   useEffect(() => {
+    // Focusing the search box also activates its split pane. Do not redirect
+    // the very next keystroke into the shell.
+    const active = document.activeElement;
+    if (
+      viewRef.current?.contains(active) &&
+      active?.matches(
+        "input, textarea:not(.xterm-helper-textarea), [contenteditable=true]",
+      )
+    )
+      return;
     if (
       focusOnMount &&
       !requestedReadOnly &&
@@ -151,8 +164,7 @@ export const TerminalView = forwardRef<
   function openTextInput() {
     if (!readOnly) setTextOpen(true);
   }
-  function closeTextInput() {
-    setTextOpen(false);
+  function restoreTerminalFocus() {
     const term = termRef.current;
     requestAnimationFrame(() => {
       if (
@@ -168,6 +180,10 @@ export const TerminalView = forwardRef<
         term.focus();
     });
   }
+  function closeTextInput() {
+    setTextOpen(false);
+    restoreTerminalFocus();
+  }
   function insertText(text: string) {
     const term = termRef.current;
     const st = useAppStore.getState();
@@ -175,6 +191,7 @@ export const TerminalView = forwardRef<
       !term ||
       readOnly ||
       inputPaused ||
+      !wsClient.canSendInput(channelRef.current) ||
       term.options.disableStdin ||
       st.activeId !== sessionId ||
       !st.sessions.some((s) => s.id === sessionId && s.state === "active")
@@ -222,6 +239,7 @@ export const TerminalView = forwardRef<
     requestGeneration.current++;
     setCtrlkLoading(false);
     setCtrlkOpen(false);
+    restoreTerminalFocus();
   };
   useEffect(
     () => () => {
@@ -285,6 +303,12 @@ export const TerminalView = forwardRef<
     const previewPaste = (e: ClipboardEvent) => {
       invalidateClipboard();
       const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!term.options.disableStdin && pasteTooLarge(text)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        useAppStore.getState().setError(pasteSizeWarning);
+        return;
+      }
       if (!term.options.disableStdin && !/[\r\n\u2028\u2029]/u.test(text))
         return;
       e.preventDefault();
@@ -388,9 +412,16 @@ export const TerminalView = forwardRef<
       readOnly,
     );
 
-    const onData = term.onData(
-      (s) => !readOnly && wsClient.sendInput(channelId, encoder.encode(s)),
-    );
+    channelRef.current = channelId;
+    const onData = term.onData((s) => {
+      if (readOnly) return;
+      const bytes = encoder.encode(s);
+      if (bytes.length > maxInputBytes) {
+        useAppStore.getState().setError(pasteSizeWarning);
+        return;
+      }
+      wsClient.sendInput(channelId, bytes);
+    });
     const onBinary = term.onBinary((s) => {
       const bytes = new Uint8Array(s.length);
       for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i) & 0xff;
@@ -492,6 +523,7 @@ export const TerminalView = forwardRef<
       unsubFont();
       onData.dispose();
       onBinary.dispose();
+      channelRef.current = 0;
       wsClient.detach(channelId);
       searchResults.dispose();
       searchRef.current = null;
@@ -548,6 +580,10 @@ export const TerminalView = forwardRef<
                 )
               )
                 return;
+              if (pasteTooLarge(text)) {
+                state.setError(pasteSizeWarning);
+                return;
+              }
               if (/[\r\n\u2028\u2029]/u.test(text))
                 setPaste({
                   id: sessionId,
@@ -603,7 +639,7 @@ export const TerminalView = forwardRef<
   }
 
   return (
-    <div className="relative h-full w-full">
+    <div ref={viewRef} className="relative h-full w-full">
       {menu.node}
       {inputPaused && !readOnly && (
         <div
@@ -668,15 +704,16 @@ export const TerminalView = forwardRef<
           onClose={closeSearch}
         />
       )}
-      <CtrlKBar
-        open={ctrlkOpen}
-        loading={ctrlkLoading}
-        error={ctrlkError}
-        onSubmit={runCtrlK}
-        onClose={closeCtrlK}
-        suggestion={suggestion}
-        target={target}
-      />
+      {ctrlkOpen && (
+        <CtrlKBar
+          loading={ctrlkLoading}
+          error={ctrlkError}
+          onSubmit={runCtrlK}
+          onClose={closeCtrlK}
+          suggestion={suggestion}
+          target={target}
+        />
+      )}
       <div
         ref={containerRef}
         onMouseDownCapture={(e) => {
