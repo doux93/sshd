@@ -1,9 +1,8 @@
 import { Modal } from "../components/Modal";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { CommandSuggestion } from "../api/client";
 import { Icon } from "../components/Icon";
 export function CtrlKBar({
-  open,
   loading,
   error,
   onSubmit,
@@ -11,7 +10,6 @@ export function CtrlKBar({
   suggestion,
   target,
 }: {
-  open: boolean;
   loading: boolean;
   error: string;
   onSubmit: (prompt: string, includeContext: boolean) => void;
@@ -22,16 +20,8 @@ export function CtrlKBar({
   const [prompt, setPrompt] = useState(""),
     [copy, setCopy] = useState(""),
     [includeContext, setIncludeContext] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (open) {
-      setPrompt("");
-      setCopy("");
-      requestAnimationFrame(() => input.current?.focus());
-    }
-  }, [open]);
+  const [composing, setComposing] = useState(false);
   useEffect(() => setCopy(""), [suggestion]);
-  if (!open) return null;
   return (
     <Modal label="AI 命令助手" className="max-w-2xl" onClose={onClose}>
       <div className="mb-3 flex items-center justify-between">
@@ -56,26 +46,28 @@ export function CtrlKBar({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (prompt.trim() && !loading)
+          if (prompt.trim() && !loading && !composing) {
+            // An opt-in only applies to the current request.
+            setIncludeContext(false);
             onSubmit(prompt.trim(), includeContext);
+          }
         }}
       >
         <div className="flex gap-2">
           <input
-            ref={input}
+            data-autofocus
             className="form-field min-w-0 flex-1"
             aria-label="命令需求"
             placeholder="例如：找出当前目录最大的 10 个文件"
             value={prompt}
             disabled={loading}
             onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") onClose();
-            }}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
           />
           <button
             className="button-primary shrink-0"
-            disabled={loading || !prompt.trim()}
+            disabled={loading || composing || !prompt.trim()}
           >
             {loading ? "生成中…" : "生成"}
           </button>
@@ -88,7 +80,7 @@ export function CtrlKBar({
             disabled={loading}
             onChange={(e) => setIncludeContext(e.target.checked)}
           />
-          附带最近终端输出（最多 16 KiB，将发送给已配置的模型服务）
+          仅本次附带最近终端输出（最多 16 KiB，将发送给已配置的模型服务）
         </label>
       </form>
       {error && (

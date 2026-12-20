@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Modal } from "../components/Modal";
+import { pasteTooLarge, pasteSizeWarning } from "./paste";
 
 export function TerminalTextInput({
   target,
@@ -14,6 +15,7 @@ export function TerminalTextInput({
 }) {
   const [draft, setDraft] = useState("");
   const [composing, setComposing] = useState(false);
+  const tooLarge = pasteTooLarge(draft);
   const invalid = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(draft);
   return (
     <Modal labelledBy="terminal-text-title" onClose={onClose}>
@@ -41,13 +43,15 @@ export function TerminalTextInput({
       <p
         id="terminal-text-help"
         role="status"
-        className={`mb-4 mt-2 text-xs leading-5 ${paused || invalid ? "text-amber-300" : "text-slate-400"}`}
+        className={`mb-4 mt-2 text-xs leading-5 ${paused || invalid || tooLarge ? "text-amber-300" : "text-slate-400"}`}
       >
         {paused
           ? "终端暂不可用，恢复后请核对目标再插入。"
-          : invalid
-            ? "仅支持单行文字，请去掉换行或控制字符。"
-            : "选字后点击插入。只发送文字，不会自动按回车。"}
+          : tooLarge
+            ? pasteSizeWarning
+            : invalid
+              ? "仅支持单行文字，请去掉换行或控制字符。"
+              : "选字后点击插入。只发送文字，不会自动按回车。"}
       </p>
       <div className="modal-actions">
         <button className="button-secondary" onClick={onClose}>
@@ -55,7 +59,7 @@ export function TerminalTextInput({
         </button>
         <button
           className="button-primary"
-          disabled={paused || composing || invalid || !draft}
+          disabled={paused || composing || tooLarge || invalid || !draft}
           onClick={() => onInsert(draft)}
         >
           插入终端

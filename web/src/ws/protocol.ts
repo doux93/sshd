@@ -5,6 +5,9 @@
 
 import { getToken } from "../api/client";
 
+// internal/server/ws.go applies the limit to the entire WebSocket message.
+export const maxInputBytes = (1 << 20) - 1; // reserve the channel id
+
 export interface ChannelHandlers {
   onData(data: Uint8Array): void;
   onClosed(): void;
@@ -314,17 +317,17 @@ export class WsClient {
     }
   }
 
+  canSendInput(channelId: number): boolean {
+    const att = this.attachments.get(channelId);
+    return this.ws?.readyState === WebSocket.OPEN && !!att && !att.readOnly;
+  }
+
   sendInput(channelId: number, data: Uint8Array): void {
-    if (
-      this.ws?.readyState !== WebSocket.OPEN ||
-      !this.attachments.has(channelId) ||
-      this.attachments.get(channelId)?.readOnly
-    )
-      return;
+    if (data.length > maxInputBytes || !this.canSendInput(channelId)) return;
     const frame = new Uint8Array(1 + data.length);
     frame[0] = channelId;
     frame.set(data, 1);
-    this.ws.send(frame);
+    this.ws!.send(frame);
   }
 
   resize(channelId: number, cols: number, rows: number): void {
