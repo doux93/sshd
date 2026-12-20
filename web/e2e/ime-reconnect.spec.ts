@@ -291,3 +291,108 @@ test("split sessions keep the correct input channel through repeated reconnects 
   await expect(left.locator(".xterm-helper-textarea")).toBeFocused();
   expect(await sent(page)).toBe(data);
 });
+
+test("TUI redraws and IME candidate keys never forward unfinished pinyin", async ({
+  page,
+  context,
+  app,
+}) => {
+  const host = await createHost(context.request, app, "交互终端");
+  await connectHost(context.request, app, host.id);
+  await page.goto(app.url + "/?node=" + host.id);
+  await expect.poll(() => received(page)).toContain(" $ ");
+  const input = page.locator(".xterm-helper-textarea");
+  await expect(input).toBeFocused();
+  // Use the terminal modes of interactive programs, including focus reporting.
+  const redraw = (data: string) =>
+    page.evaluate(async (text) => {
+      const state = (window as any).__sshxTest;
+      const { channelId } = JSON.parse(state.controls.at(-1));
+      const frame = new TextEncoder().encode(
+        String.fromCharCode(channelId) + text,
+      );
+      state.sockets
+        .at(-1)
+        .dispatchEvent(new MessageEvent("message", { data: frame.buffer }));
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    }, data);
+  await redraw("\x1b[?1049h\x1b[?1004h\x1b[?2004h\x1b[2J\x1b[5;1H中\x1b[5;2H");
+  // A redraw may put the cursor on the trailing cell of a wide character.
+  const anchor = await input.boundingBox();
+  expect(anchor!.width).toBeGreaterThan(0);
+  await redraw("\x1b[8;3H");
+  const { compose, commit } = await ime(page);
+  const before = await sent(page);
+  await compose("zhongwen");
+  await redraw("\x1b[?25l\x1b[2;2Hworking\x1b[8;3H\x1b[?25h");
+  await expect(page.locator(".composition-view.active")).toHaveText("zhongwen");
+  // Some IMEs mark a candidate key as composing with a regular keyCode.
+  for (const [key, keyCode] of [
+    ["ArrowDown", 40],
+    ["Space", 32],
+    ["Enter", 13],
+  ] as const) {
+    await input.dispatchEvent("keydown", {
+      key: key === "Space" ? " " : key,
+      code: key,
+      keyCode,
+      isComposing: true,
+    });
+    await expect(page.locator(".composition-view.active")).toHaveText(
+      "zhongwen",
+    );
+    expect(await sent(page)).toBe(before);
+  }
+  await commit("中文");
+  await expect.poll(() => sent(page)).toBe(before + "中文");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent(page)).toBe(before + "中文\r");
+});
+
+test("local Chinese input preserves drafts and inserts once without submitting", async ({
+  context,
+  page,
+  app,
+}, info) => {
+  const host = await createHost(context.request, app, "输入测试");
+  await connectHost(context.request, app, host.id);
+  await page.goto(app.url + "/?node=" + host.id);
+  await expect.poll(() => received(page)).toContain(" $ ");
+  const before = await sent(page);
+  const input = page.locator(".xterm-helper-textarea");
+  const dialog = page.getByRole("dialog", { name: "中文输入" });
+  const text = dialog.getByLabel("待插入文本");
+  const insert = dialog.getByRole("button", { name: "插入终端" });
+  await page.getByRole("button", { name: "中文输入", exact: true }).click();
+  await expect(text).toBeFocused();
+  const { compose, commit } = await ime(page);
+  await compose("zhongwen");
+  await expect(insert).toBeDisabled();
+  await commit("中文");
+  await expect(text).toHaveValue("中文");
+  await expect(insert).toBeEnabled();
+  await text.press("Enter");
+  await expect(insert).toBeDisabled();
+  await text.fill("测试\u001b[31m");
+  await expect(insert).toBeDisabled();
+  await text.fill("中文与 English");
+  const resume = await interrupt(page);
+  await expect(insert).toBeDisabled();
+  await resume();
+  await expect(text).toBeFocused();
+  await expect(text).toHaveValue("中文与 English");
+  expect(await sent(page)).toBe(before);
+  await page.screenshot({ path: info.outputPath("local-chinese-input.png") });
+  await insert.click();
+  await expect(input).toBeFocused();
+  await expect.poll(() => sent(page)).toBe(before + "中文与 English");
+  await page.locator(".xterm-screen").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "中文输入", exact: true }).click();
+  await expect(text).toHaveValue("");
+  await text.fill("不发送");
+  await text.press("Escape");
+  await expect(input).toBeFocused();
+  expect(await sent(page)).toBe(before + "中文与 English");
+});

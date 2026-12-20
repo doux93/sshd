@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { SearchAddon } from "@xterm/addon-search";
+import { TerminalTextInput } from "./TerminalTextInput";
 import { TerminalSearch } from "./TerminalSearch";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -54,6 +55,7 @@ async function copyText(text: string) {
 }
 
 export interface TerminalActions {
+  textInput(): void;
   search(): void;
   assistant(): void;
 }
@@ -145,6 +147,43 @@ export const TerminalView = forwardRef<
 
   const inputGeneration = useRef(0);
   const [inputPaused, setInputPaused] = useState(false);
+  const [textOpen, setTextOpen] = useState(false);
+  function openTextInput() {
+    if (!readOnly) setTextOpen(true);
+  }
+  function closeTextInput() {
+    setTextOpen(false);
+    const term = termRef.current;
+    requestAnimationFrame(() => {
+      if (
+        term &&
+        termRef.current === term &&
+        !term.options.disableStdin &&
+        useAppStore.getState().activeId === sessionId &&
+        !document.querySelector("dialog[open], [role=menu]") &&
+        !document.activeElement?.matches(
+          "input, textarea, [contenteditable=true]",
+        )
+      )
+        term.focus();
+    });
+  }
+  function insertText(text: string) {
+    const term = termRef.current;
+    const st = useAppStore.getState();
+    if (
+      !term ||
+      readOnly ||
+      inputPaused ||
+      term.options.disableStdin ||
+      st.activeId !== sessionId ||
+      !st.sessions.some((s) => s.id === sessionId && s.state === "active")
+    )
+      return;
+    // Respect bracketed paste in TUIs. Never append Enter.
+    term.paste(text);
+    closeTextInput();
+  }
   const [paste, setPaste] = useState<{ id: string; text: string } | null>(null);
   function finishPaste(send: boolean) {
     setPaste(null);
@@ -175,6 +214,7 @@ export const TerminalView = forwardRef<
     setCtrlkOpen(true);
   }
   useImperativeHandle(ref, () => ({
+    textInput: openTextInput,
     search: openSearch,
     assistant: openAssistant,
   }));
@@ -260,6 +300,12 @@ export const TerminalView = forwardRef<
     const invalidateOn = ["blur", "keydown", "compositionstart", "input"];
     for (const event of invalidateOn)
       input.addEventListener(event, invalidateClipboard, true);
+    // Until the first cursor move xterm parks its input offscreen. Keep
+    // a usable IME anchor even on the continuation cell of a wide glyph.
+    input.style.left = "0px";
+    input.style.top = "0px";
+    input.style.minWidth = "1px";
+    input.style.minHeight = "1px";
     input.readOnly = readOnly;
     setInputPaused(false);
     let suspended = false;
@@ -376,6 +422,13 @@ export const TerminalView = forwardRef<
     // Ctrl+= / Ctrl+- / Ctrl+0, intercepted before the bytes reach the shell.
     // preventDefault also stops the browser's own zoom on the same chord.
     term.attachCustomKeyEventHandler((e) => {
+      // Candidate selection may arrive as an ordinary arrow, space or Enter
+      // with isComposing=true. xterm 5.5 only checks keyCode, and would flush
+      // the preedit as terminal input. Let the browser handle the key instead.
+      if (e.isComposing) return false;
+      // A legacy Process key outside composition still needs xterm's normal
+      // handling for punctuation, but must never trigger a shortcut.
+      if (e.keyCode === 229) return true;
       if (e.type === "keydown" && isCopyShortcut(e)) {
         e.preventDefault();
         const selection = term.getSelection();
@@ -383,7 +436,6 @@ export const TerminalView = forwardRef<
         return false;
       }
       if (
-        !e.isComposing &&
         e.type === "keydown" &&
         e.ctrlKey &&
         e.shiftKey &&
@@ -400,7 +452,6 @@ export const TerminalView = forwardRef<
         if (!e.repeat) openAssistant();
         return false;
       }
-      if (e.isComposing) return true;
       if (e.type !== "keydown" || !e.ctrlKey || e.altKey || e.metaKey)
         return true;
       switch (e.code) {
@@ -523,6 +574,11 @@ export const TerminalView = forwardRef<
         },
         { label: "搜索终端", onClick: openSearch },
         {
+          label: "中文输入",
+          disabled: readOnly,
+          onClick: openTextInput,
+        },
+        {
           label: "恢复键盘输入",
           disabled: readOnly || inputPaused,
           onClick: () => {
@@ -556,6 +612,14 @@ export const TerminalView = forwardRef<
         >
           终端重连中，输入已暂停
         </div>
+      )}
+      {textOpen && (
+        <TerminalTextInput
+          target={target}
+          paused={inputPaused || readOnly || !focusOnMount}
+          onInsert={insertText}
+          onClose={closeTextInput}
+        />
       )}
       {paste && paste.id === sessionId && (
         <Modal

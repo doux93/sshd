@@ -93,6 +93,21 @@ export function TerminalWorkspace() {
         )}
         <button
           className="toolbar-button"
+          aria-label="中文输入"
+          title="在本地输入中文，确认后插入当前终端"
+          disabled={active?.state !== "active"}
+          onClick={() => activeId && actions.current.get(activeId)?.textInput()}
+        >
+          <span
+            aria-hidden="true"
+            className="rounded border border-current px-0.5 text-xs leading-4"
+          >
+            中
+          </span>
+          <span className="terminal-action-label">中文输入</span>
+        </button>
+        <button
+          className="toolbar-button"
           aria-label="搜索终端"
           title="搜索终端输出（Ctrl+Shift+F）"
           onClick={() => activeId && actions.current.get(activeId)?.search()}

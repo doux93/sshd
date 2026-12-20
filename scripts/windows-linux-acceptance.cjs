@@ -219,6 +219,7 @@ printf '%s' "$port"
     const beta3 = workspaceFeatures && packageVersion !== '0.3.3-beta.2';
     const beta4 = beta3 && packageVersion !== '0.3.3-beta.3';
     const beta5 = beta4 && packageVersion !== '0.3.3-beta.4';
+    const beta7 = beta5 && !['0.3.3-beta.5', '0.3.3-beta.6'].includes(packageVersion);
     if (dailyFeatures) {
       // The isolated sshd is both the gateway and the endpoint on its own loopback.
       const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
@@ -240,7 +241,7 @@ printf '%s' "$port"
 
     browser = await chromium.launch();
     page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const browserInput = { attached: 0, receivedBytes: 0, sentBytes: 0, input: '', events: [] };
+    const browserInput = { attached: 0, receivedBytes: 0, sentBytes: 0, lineBreaks: 0, input: '', events: [] };
     const browserStart = Date.now();
     evidence.browserInput = browserInput;
     page.on('websocket', socket => {
@@ -256,6 +257,7 @@ printf '%s' "$port"
       socket.on('framesent', ({ payload }) => {
         if (typeof payload !== 'string') {
           browserInput.sentBytes += payload.length;
+          if (/[\r\n]/.test(payload.subarray(1).toString())) browserInput.lineBreaks++;
           browserInput.input = (browserInput.input + payload.subarray(1).toString()).slice(-4000);
         }
       });
@@ -439,13 +441,37 @@ printf '%s' "$port"
       const before = browserInput.sentBytes;
       await cdp.send('Input.imeSetComposition', { text: 'zhongwen', selectionStart: 8, selectionEnd: 8 });
       await expect(page.locator('.composition-view.active')).toHaveText('zhongwen');
+      if (beta7) {
+        // Candidate navigation can have a normal keyCode and isComposing=true.
+        await input.dispatchEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, isComposing: true });
+        await expect(page.locator('.composition-view.active')).toHaveText('zhongwen');
+      }
       assert.equal(browserInput.sentBytes, before, 'Uncommitted composition reached SSH');
       await cdp.send('Input.insertText', { text });
       await until(() => browserInput.input.endsWith(text), 'Chromium did not commit Chinese text');
       await page.keyboard.press('Enter');
       await until(() => terminal.output.includes('IME_HEX:' + Buffer.from(text).toString('hex')), 'Incorrect UTF-8 after tmux recovery');
-      await cdp.detach();
       check('Windows Chromium IME composition after SSH recovery delivers Chinese text to the resumed Linux shell');
+      if (beta7) {
+        terminal.send("printf '\\nLOCAL_%s\\n' READY; IFS= read -r line && printf '\\nLOCAL_HEX:%s\\n' \"$(printf '%s' \"$line\" | od -An -tx1 | tr -d ' \\n')\"; unset line");
+        await until(() => terminal.output.includes('LOCAL_READY'), 'Local input receiver did not start');
+        await page.getByRole('button', { name: '中文输入', exact: true }).click();
+        const draft = page.getByLabel('待插入文本');
+        await expect(draft).toBeFocused();
+        const local = '你好 Codex';
+        await cdp.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
+        await cdp.send('Input.insertText', { text: local });
+        await expect(draft).toHaveValue(local);
+        const breaksBeforeInsert = browserInput.lineBreaks;
+        await page.getByRole('button', { name: '插入终端' }).click();
+        await expect(input).toBeFocused();
+        await until(() => browserInput.input.includes(local), 'Missing local text');
+        assert.equal(browserInput.lineBreaks, breaksBeforeInsert, 'Insertion submitted the line');
+        await page.keyboard.press('Enter');
+        await until(() => terminal.output.includes('LOCAL_HEX:' + Buffer.from(local).toString('hex')), 'Incorrect local UTF-8');
+        check('Candidate navigation keeps preedit local and explicit insertion reaches Linux once without Enter');
+      }
+      await cdp.detach();
     }
 
     const previousToken = url.searchParams.get('token');
