@@ -27,6 +27,7 @@ export function useShortcuts(): void {
       const isTerminalInput =
         el instanceof HTMLTextAreaElement &&
         el.classList.contains("xterm-helper-textarea");
+      if (isTerminalInput && el.dataset.imeActive) return;
       if (
         !isTerminalInput &&
         (el instanceof HTMLInputElement ||

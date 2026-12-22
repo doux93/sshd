@@ -53,6 +53,7 @@ export function TerminalWorkspace() {
   const displayed =
     split && validPair.length === 2 ? validPair : activeId ? [activeId] : [];
   function toggleSplit() {
+    if (activeId) setActive(activeId, true);
     if (split) {
       setSplit(false);
       return;
@@ -140,8 +141,9 @@ export function TerminalWorkspace() {
         </button>
         {split && (
           <button
-            className="toolbar-button"
+            className="toolbar-button split-orientation"
             onClick={() => {
+              if (activeId) setActive(activeId, true);
               setStacked(!stacked);
               writePreference("layout.stacked", !stacked);
             }}

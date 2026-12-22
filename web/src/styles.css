@@ -286,6 +286,9 @@ body {
   box-shadow: inset 0 2px #38bdf8;
 }
 @media (max-width: 1100px) {
+  .terminal-toolbar .split-orientation {
+    display: none;
+  }
   .split-terminals {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);

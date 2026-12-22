@@ -2,11 +2,14 @@ package server
 
 import "regexp"
 
-// Device-attribute requests are questions to a live terminal, not screen state.
-// Replaying one can produce a late DA reply after tmux's request timed out;
-// tmux 3.2a then forwards that reply into the user's shell as input.
-var replayDeviceQuery = regexp.MustCompile("\x1b\\[[>=]?0*c")
+// Only answer live requests. On reconnect, answering an old cursor or
+// color probe can put unsolicited text into a shell or TUI. Keep actual
+// color changes and incomplete sequences that may finish on the live stream.
+var replayQuery = regexp.MustCompile(
+	`\x1b\[(?:[>=]?0*c|\??0*[56]n)` + // device attributes, status, cursor position
+		`|\x1b\](?:1[012](?:;\?)+|4(?:;[0-9]+;\?)+)(?:\x07|\x1b\\)`, // colors (BEL or ST)
+)
 
 func screenReplay(data []byte) []byte {
-	return replayDeviceQuery.ReplaceAll(data, nil)
+	return replayQuery.ReplaceAll(data, nil)
 }

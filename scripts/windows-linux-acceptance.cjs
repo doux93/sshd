@@ -220,6 +220,7 @@ printf '%s' "$port"
     const beta4 = beta3 && packageVersion !== '0.3.3-beta.3';
     const beta5 = beta4 && packageVersion !== '0.3.3-beta.4';
     const beta7 = beta5 && !['0.3.3-beta.5', '0.3.3-beta.6'].includes(packageVersion);
+    const beta9 = beta7 && !['0.3.3-beta.7', '0.3.3-beta.8'].includes(packageVersion);
     if (dailyFeatures) {
       // The isolated sshd is both the gateway and the endpoint on its own loopback.
       const draft = { name: '目标', config: { ...config, port: linuxPort, jumpNodeId: node.id }, password };
@@ -444,6 +445,10 @@ printf '%s' "$port"
       if (beta7) {
         // Candidate navigation can have a normal keyCode and isComposing=true.
         await input.dispatchEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, isComposing: true });
+        await expect(page.locator('.composition-view.active')).toHaveText('zhongwen');
+      }
+      if (beta9) {
+        await input.dispatchEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, isComposing: false });
         await expect(page.locator('.composition-view.active')).toHaveText('zhongwen');
       }
       assert.equal(browserInput.sentBytes, before, 'Uncommitted composition reached SSH');
