@@ -193,3 +193,139 @@ test("oversized UTF-8 paste never breaks sibling sessions", async ({
     await page.evaluate(() => (window as any).__sshxTest.sockets.length),
   ).toEqual(1);
 });
+
+test("layout switches keep typing in the selected terminal", async ({
+  page,
+}) => {
+  const active = page.locator('[data-focused="true"] .xterm-helper-textarea');
+  await expect(active).toBeFocused();
+  for (const name of ["分屏", "上下排列", "左右排列", "退出分屏"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(active).toBeFocused({ timeout: 1500 });
+    await page.keyboard.press("a");
+    if (name === "分屏") {
+      await page.setViewportSize({ width: 1024, height: 720 });
+      await expect(
+        page.getByRole("button", { name: "上下排列", exact: true }),
+      ).toBeHidden();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.keyboard.press("Alt+2");
+    }
+  }
+  await expect(
+    page.getByRole("region", { name: /终端窗格 日志区/ }),
+  ).toBeVisible();
+  expect(await sent(page)).toBe("aaaa");
+});
+
+test("missing per-key IME flags never flush preedit or switch panes", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  const input = page.locator(".xterm-helper-textarea");
+  await expect(input).toBeFocused();
+  await cdp.send("Input.imeSetComposition", {
+    text: "pinyin",
+    selectionStart: 6,
+    selectionEnd: 6,
+  });
+  const preedit = page.locator(".composition-view.active");
+  await expect(preedit).toHaveText("pinyin");
+  for (const [key, code, keyCode] of [
+    ["ArrowRight", "ArrowRight", 39],
+    ["Enter", "Enter", 13],
+    ["2", "Digit2", 50],
+  ] as const) {
+    await input.dispatchEvent("keydown", {
+      key,
+      code,
+      keyCode,
+      altKey: code === "Digit2",
+      isComposing: false,
+    });
+    expect(await sent(page)).toBe("");
+    await expect(preedit).toHaveText("pinyin");
+  }
+  await cdp.send("Input.insertText", { text: "拼音" });
+  await expect.poll(() => sent(page)).toBe("拼音");
+  await page.keyboard.press("Enter");
+  expect(await sent(page)).toBe("拼音\r");
+  await page.keyboard.press("Alt+2");
+  await expect(
+    page.getByRole("region", { name: /终端窗格 日志区/ }),
+  ).toBeVisible();
+});
+
+test("a delayed clipboard read cannot paste after window deactivation", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        readText: () =>
+          new Promise((resolve) => {
+            (window as any).resolveRead = resolve;
+          }),
+      },
+    }),
+  );
+  await page.locator(".xterm-screen").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "粘贴", exact: true }).click();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("blur"));
+    window.dispatchEvent(new Event("focus"));
+    (window as any).resolveRead("old-text");
+  });
+  await page.keyboard.press("x");
+  expect(await sent(page)).toBe("x");
+});
+
+test("terminal paste rejects hidden control keys and previews tabs on both paths", async ({
+  page,
+}) => {
+  const input = page.locator(".xterm-helper-textarea");
+  const preview = page.getByRole("alertdialog");
+  for (const viaMenu of [false, true]) {
+    const paste = async (value: string) => {
+      if (viaMenu) {
+        await page.evaluate((text) => {
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { readText: async () => text },
+          });
+        }, value);
+        await page.locator(".xterm-screen").click({ button: "right" });
+        await page.getByRole("menuitem", { name: "粘贴", exact: true }).click();
+      } else {
+        await input.evaluate((el, text) => {
+          const data = new DataTransfer();
+          data.setData("text/plain", text);
+          el.dispatchEvent(
+            new ClipboardEvent("paste", {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: data,
+            }),
+          );
+        }, value);
+      }
+    };
+    const before = await sent(page);
+    await paste("文本\x1b[31m");
+    expect(await sent(page)).toBe(before);
+    await expect(page.getByText(/粘贴内容含控制字符/)).toBeVisible();
+    await page.getByLabel("关闭错误提示").click();
+    await input.focus();
+    await paste("甲\t乙");
+    await expect(preview).toContainText("甲⇥乙");
+    expect(await sent(page)).toBe(before);
+    await page.keyboard.press("Escape");
+    await expect(input).toBeFocused();
+    expect(await sent(page)).toBe(before);
+    await paste("甲\t乙");
+    await preview.getByRole("button", { name: "确认粘贴" }).click();
+    await expect.poll(() => sent(page)).toBe(before + "甲\t乙");
+    await expect(input).toBeFocused();
+  }
+});

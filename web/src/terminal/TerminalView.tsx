@@ -202,6 +202,21 @@ export const TerminalView = forwardRef<
     closeTextInput();
   }
   const [paste, setPaste] = useState<{ id: string; text: string } | null>(null);
+  // Handle browser and context-menu paste identically. A single line can
+  // still send control keys to the shell, even without a trailing newline.
+  function interceptPaste(text: string) {
+    const st = useAppStore.getState();
+    if (pasteTooLarge(text)) {
+      st.setError(pasteSizeWarning);
+    } else if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u.test(text)) {
+      st.setError("粘贴内容含控制字符，已阻止发送。请先清理文本或上传文件。");
+    } else if (/[\t\r\n\u2028\u2029]/u.test(text)) {
+      setPaste({ id: sessionId, text: text.replace(/\r\n?/g, "\n") });
+    } else {
+      return false;
+    }
+    return true;
+  }
   function finishPaste(send: boolean) {
     setPaste(null);
     const st = useAppStore.getState();
@@ -303,18 +318,9 @@ export const TerminalView = forwardRef<
     const previewPaste = (e: ClipboardEvent) => {
       invalidateClipboard();
       const text = e.clipboardData?.getData("text/plain") ?? "";
-      if (!term.options.disableStdin && pasteTooLarge(text)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        useAppStore.getState().setError(pasteSizeWarning);
-        return;
-      }
-      if (!term.options.disableStdin && !/[\r\n\u2028\u2029]/u.test(text))
-        return;
+      if (!term.options.disableStdin && !interceptPaste(text)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (!term.options.disableStdin)
-        setPaste({ id: sessionId, text: text.replace(/\r\n?/g, "\n") });
     };
     container.addEventListener("paste", previewPaste, true);
     term.open(container);
@@ -324,6 +330,21 @@ export const TerminalView = forwardRef<
     const invalidateOn = ["blur", "keydown", "compositionstart", "input"];
     for (const event of invalidateOn)
       input.addEventListener(event, invalidateClipboard, true);
+    // A candidate key can lack both isComposing and the Process keyCode.
+    // Track the native composition lifetime on its own input so the window
+    // shortcut handler and xterm agree, even in a split workspace.
+    const startComposition = () => {
+      input.dataset.imeActive = "true";
+    };
+    const endComposition = () => {
+      delete input.dataset.imeActive;
+    };
+    input.addEventListener("compositionstart", startComposition, true);
+    input.addEventListener("compositionend", endComposition, true);
+    input.addEventListener("blur", endComposition, true);
+    // Alt+Tab may leave document.activeElement unchanged.
+    window.addEventListener("blur", invalidateClipboard);
+    document.addEventListener("visibilitychange", invalidateClipboard);
     // Until the first cursor move xterm parks its input offscreen. Keep
     // a usable IME anchor even on the continuation cell of a wide glyph.
     input.style.left = "0px";
@@ -456,7 +477,7 @@ export const TerminalView = forwardRef<
       // Candidate selection may arrive as an ordinary arrow, space or Enter
       // with isComposing=true. xterm 5.5 only checks keyCode, and would flush
       // the preedit as terminal input. Let the browser handle the key instead.
-      if (e.isComposing) return false;
+      if (e.isComposing || input.dataset.imeActive) return false;
       // A legacy Process key outside composition still needs xterm's normal
       // handling for punctuation, but must never trigger a shortcut.
       if (e.keyCode === 229) return true;
@@ -518,6 +539,11 @@ export const TerminalView = forwardRef<
       inputGeneration.current++;
       for (const event of invalidateOn)
         input.removeEventListener(event, invalidateClipboard, true);
+      input.removeEventListener("compositionstart", startComposition, true);
+      input.removeEventListener("compositionend", endComposition, true);
+      input.removeEventListener("blur", endComposition, true);
+      window.removeEventListener("blur", invalidateClipboard);
+      document.removeEventListener("visibilitychange", invalidateClipboard);
       container.removeEventListener("paste", previewPaste, true);
       ro?.disconnect();
       unsubFont();
@@ -580,16 +606,7 @@ export const TerminalView = forwardRef<
                 )
               )
                 return;
-              if (pasteTooLarge(text)) {
-                state.setError(pasteSizeWarning);
-                return;
-              }
-              if (/[\r\n\u2028\u2029]/u.test(text))
-                setPaste({
-                  id: sessionId,
-                  text: text.replace(/\r\n?/g, "\n"),
-                });
-              else {
+              if (!interceptPaste(text)) {
                 term.focus();
                 term.paste(text);
               }
@@ -665,17 +682,25 @@ export const TerminalView = forwardRef<
         >
           <div className="modal-heading">
             <div>
-              <h2 id="paste-title">确认多行粘贴</h2>
+              <h2 id="paste-title">
+                {/[\n\u2028\u2029]/u.test(paste.text)
+                  ? "确认多行粘贴"
+                  : "确认粘贴制表符"}
+              </h2>
               <p className="break-all">
-                {target} · {paste.text.split("\n").length} 行
+                {target} · {paste.text.split(/[\n\u2028\u2029]/u).length} 行
               </p>
             </div>
           </div>
           <p className="mb-3 text-sm text-amber-300">
-            换行可能立即执行命令。请核对目标和内容。
+            {/[\n\u2028\u2029]/u.test(paste.text) && "换行可能立即执行命令。"}
+            {paste.text.includes("\t") && "制表符（⇥）可能触发补全。"}
+            请核对目标和内容。
           </p>
           <pre className="max-h-[38dvh] overflow-auto rounded-lg border border-slate-700 bg-[var(--surface-base)] p-3 font-mono text-sm leading-6 whitespace-pre-wrap break-all">
-            {paste.text.replace(/\n/g, "↵\n")}
+            {paste.text
+              .replace(/\t/g, "⇥")
+              .replace(/[\n\u2028\u2029]/gu, "↵\n")}
           </pre>
           <div className="modal-actions">
             <button
