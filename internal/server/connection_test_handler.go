@@ -25,7 +25,7 @@ func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, errors.New("host, user and port (1-65535) are required"))
 		return
 	}
-	if err := req.Config.ValidateProxy(); err != nil {
+	if err := req.validateSettings(nil); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -33,9 +33,16 @@ func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 	node.Config.HasPassword = false
 	node.Config.HasPassphrase = false
 	if req.NodeID != "" {
+		// Keep the checked identity and the vault read in DialDraft in sync.
+		s.nodeMu.Lock()
+		defer s.nodeMu.Unlock()
 		existing, err := s.store.GetNode(req.NodeID)
 		if err != nil {
 			writeError(w, 404, err)
+			return
+		}
+		if err := req.validateSecrets(existing.Config); err != nil {
+			writeError(w, 400, err)
 			return
 		}
 		node.Config.HasPassword = existing.Config.HasPassword

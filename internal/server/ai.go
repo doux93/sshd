@@ -4,54 +4,66 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sshx/internal/session"
-	"sshx/internal/store"
+	"net/url"
+	"strings"
 
 	"sshx/internal/llm"
+	"sshx/internal/session"
+	"sshx/internal/store"
 	"sshx/internal/tool"
 	"sshx/internal/vault"
 )
 
 // llmConfigKey is the settings row holding the non-secret LLM config.
-// The API key lives in the vault under llmAPIKeyID.
+// llmAPIKeyID is the legacy vault ID and prefix for new entries.
 const (
 	llmConfigKey = "llm.config"
 	llmAPIKeyID  = "llm:apikey"
 )
 
-// loadLLMConfig reads the provider config. Returns a zero value (and nil
-// error) when unset, so a fresh install reports provider="" rather than
-// 500ing.
-func loadLLMConfig(s interface {
-	GetSetting(key string) (string, error)
-}) (llm.Config, error) {
-	raw, err := s.GetSetting(llmConfigKey)
+// The settings row selects a vault entry. A replacement is staged under a
+// new ID so a failed write cannot mix the old key and the new destination.
+type modelSettings struct {
+	llm.Config
+	KeyRef string `json:"keyRef,omitempty"`
+}
+
+func (cfg modelSettings) keyID() string {
+	if cfg.KeyRef == "" {
+		return llmAPIKeyID // existing installations
+	}
+	return llmAPIKeyID + ":" + cfg.KeyRef
+}
+
+func loadLLMConfig(st *store.Store) (modelSettings, error) {
+	raw, err := st.GetSetting(llmConfigKey)
+	if errors.Is(err, store.ErrSettingNotFound) {
+		return modelSettings{}, nil
+	}
 	if err != nil {
-		if errors.Is(err, store.ErrSettingNotFound) {
-			return llm.Config{}, nil
-		}
-		return llm.Config{}, err
+		return modelSettings{}, err
 	}
-	var c llm.Config
-	if err := json.Unmarshal([]byte(raw), &c); err != nil {
-		return llm.Config{}, err
-	}
-	return c, nil
+	var cfg modelSettings
+	err = json.Unmarshal([]byte(raw), &cfg)
+	return cfg, err
 }
 
-// hasLLMKey reports whether an API key is stored (and reachable) in the
-// vault. A locked remote vault reports false, not an error.
-func hasLLMKey(v vault.Vault) bool {
-	if v == nil {
-		return false
-	}
-	k, err := v.Get(llmAPIKeyID)
-	return err == nil && k != ""
-}
-
-// handleGetAIConfig returns the LLM provider config + whether a key is set.
-func (s *Server) handleGetAIConfig(w http.ResponseWriter, r *http.Request) {
+func (s *Server) modelConfig() (llm.Config, string, error) {
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
 	cfg, err := loadLLMConfig(s.store)
+	if err != nil || s.vault == nil || cfg.Model == "" {
+		return cfg.Config, "", err
+	}
+	k, err := s.vault.Get(cfg.keyID())
+	if errors.Is(err, vault.ErrNotFound) {
+		return cfg.Config, "", nil
+	}
+	return cfg.Config, k, err
+}
+
+func (s *Server) handleGetAIConfig(w http.ResponseWriter, r *http.Request) {
+	cfg, key, err := s.modelConfig()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -60,41 +72,87 @@ func (s *Server) handleGetAIConfig(w http.ResponseWriter, r *http.Request) {
 		"provider": cfg.Provider,
 		"model":    cfg.Model,
 		"baseURL":  cfg.BaseURL,
-		"hasKey":   hasLLMKey(s.vault),
+		"hasKey":   key != "",
 	})
 }
 
-// handleSetAIConfig stores provider/model/baseURL in settings and, when a
-// non-empty apiKey is supplied, the key in the vault. An empty apiKey
-// keeps the existing key (so the UI can change model without re-entering it).
+func providerName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "openai", "openai-compatible", "":
+		return "openai"
+	case "anthropic", "claude":
+		return "anthropic"
+	}
+	return ""
+}
+
 func (s *Server) handleSetAIConfig(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Provider string `json:"provider"`
-		Model    string `json:"model"`
-		BaseURL  string `json:"baseURL"`
-		APIKey   string `json:"apiKey"`
+		llm.Config
+		APIKey string `json:"apiKey"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(w, 400, err)
 		return
 	}
-	cfg := llm.Config{Provider: b.Provider, Model: b.Model, BaseURL: b.BaseURL}
-	raw, _ := json.Marshal(cfg)
+	b.Provider = providerName(b.Provider)
+	b.Model = strings.TrimSpace(b.Model)
+	b.BaseURL = strings.TrimSpace(b.BaseURL)
+	b.APIKey = strings.TrimSpace(b.APIKey)
+	if b.Provider == "" || b.Model == "" {
+		writeError(w, 400, errors.New("请选择模型服务并填写模型 ID"))
+		return
+	}
+	if b.BaseURL != "" {
+		u, err := url.Parse(b.BaseURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			writeError(w, 400, errors.New("请填写 HTTP 或 HTTPS 服务地址，不要包含账号、密码、查询参数或片段"))
+			return
+		}
+		b.BaseURL = strings.TrimRight(b.BaseURL, "/")
+	}
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
+	old, err := loadLLMConfig(s.store)
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	if s.vault == nil {
+		writeError(w, 503, errNoVault)
+		return
+	}
+	next := modelSettings{Config: b.Config, KeyRef: old.KeyRef}
+	if b.APIKey == "" {
+		if old.Model == "" || providerName(old.Provider) != b.Provider || strings.TrimRight(old.BaseURL, "/") != b.BaseURL {
+			writeError(w, 400, errors.New("首次配置或切换模型服务、地址时，请重新填写 API Key"))
+			return
+		}
+		if k, err := s.vault.Get(old.keyID()); err != nil || k == "" {
+			writeError(w, 400, errors.New("无法读取已保存的 API Key，请检查凭据库或重新填写"))
+			return
+		}
+	} else {
+		next.KeyRef = store.NewNodeID()
+		if err := s.vault.Put(next.keyID(), b.APIKey); err != nil {
+			writeError(w, 500, errors.New("API Key 保存失败，原配置未更改"))
+			return
+		}
+	}
+	raw, _ := json.Marshal(next)
 	if err := s.store.SetSetting(llmConfigKey, string(raw)); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		if b.APIKey != "" {
+			err = errors.Join(err, s.vault.Delete(next.keyID()))
+		}
+		writeError(w, 500, err)
 		return
 	}
-	if b.APIKey != "" {
-		if s.vault == nil {
-			writeError(w, http.StatusServiceUnavailable, errNoVault)
-			return
-		}
-		if err := s.vault.Put(llmAPIKeyID, b.APIKey); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
+	if b.APIKey != "" && old.Model != "" {
+		if err := s.vault.Delete(old.keyID()); err != nil && s.log != nil {
+			s.log.Warn("AI configuration saved but previous key cleanup failed")
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 var errNoVault = &simpleErr{"ai: vault not available (no credential store in this mode)"}
@@ -169,16 +227,10 @@ func (s *Server) handleCtrlK(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cfg, err := loadLLMConfig(s.store)
+	cfg, apiKey, err := s.modelConfig()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
-	}
-	apiKey := ""
-	if s.vault != nil {
-		if k, err := s.vault.Get(llmAPIKeyID); err == nil {
-			apiKey = k
-		}
 	}
 	if apiKey == "" {
 		writeError(w, http.StatusBadRequest, errCtrlKNoKey)

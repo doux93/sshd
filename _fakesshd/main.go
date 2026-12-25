@@ -143,6 +143,11 @@ func serve(c net.Conn, cfg *ssh.ServerConfig, root string) {
 						if int(4+n) <= len(req.Payload) {
 							cmd := string(req.Payload[4 : 4+n])
 							req.Reply(true, nil)
+							if strings.HasPrefix(cmd, "while :; do cat /proc/stat ") && strings.Contains(cmd, "---SSHX---") {
+								// Emit one sample and keep the stream open until the client closes it.
+								fmt.Fprint(ch, "MemTotal: 1000 kB\nMemAvailable: 250 kB\n---SSHX---\n")
+								continue
+							}
 							if strings.Contains(cmd, "command -v tmux") {
 								ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{127}))
 							} else {

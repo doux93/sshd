@@ -83,3 +83,20 @@ func TestComplete_UnknownProvider(t *testing.T) {
 		t.Fatal("expected error for unknown provider")
 	}
 }
+
+func TestCompleteRejectsCrossOriginRedirect(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected request at a different origin")
+	}))
+	defer other.Close()
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer model.Close()
+	for _, provider := range []string{"openai", "anthropic"} {
+		_, err := New().Complete(context.Background(), Config{Provider: provider, Model: "local", BaseURL: model.URL}, "test-only", CompleteRequest{User: "hello"})
+		if err == nil || !strings.Contains(err.Error(), "重定向") {
+			t.Errorf("expected redirect error for %s", provider)
+		}
+	}
+}

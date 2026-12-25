@@ -31,6 +31,7 @@ type Server struct {
 	version    string
 	loginLimit loginLimiter
 	nodeMu     sync.Mutex
+	aiMu       sync.Mutex
 	socketMu   sync.Mutex
 	sockets    map[string]map[*websocket.Conn]struct{}
 	sessions   *session.Manager

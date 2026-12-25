@@ -23,7 +23,16 @@ function AISettingsForm({ onClose }: { onClose(): void }) {
   const [model, setModel] = useState("");
   const [baseURL, setBaseURL] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [hasKey, setHasKey] = useState(false);
+  const [stored, setStored] = useState<{
+    provider: string;
+    baseURL: string;
+  } | null>(null);
+  const destinationChanged =
+    !!stored &&
+    (stored.provider !== provider ||
+      stored.baseURL.replace(/\/+$/, "") !==
+        baseURL.trim().replace(/\/+$/, ""));
+  const keepKey = !!stored && !destinationChanged;
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -41,7 +50,11 @@ function AISettingsForm({ onClose }: { onClose(): void }) {
         setProvider(config.provider || "openai");
         setModel(config.model);
         setBaseURL(config.baseURL);
-        setHasKey(config.hasKey);
+        setStored(
+          config.hasKey
+            ? { provider: config.provider || "openai", baseURL: config.baseURL }
+            : null,
+        );
       })
       .catch((e) => {
         if (!cancelled)
@@ -57,6 +70,10 @@ function AISettingsForm({ onClose }: { onClose(): void }) {
   async function save(event: FormEvent) {
     event.preventDefault();
     if (loading || loadError || saving) return;
+    if (!model.trim() || (!apiKey.trim() && !keepKey)) {
+      setError("请填写模型 ID 和当前模型服务的 API Key。");
+      return;
+    }
     setSaving(true);
     setError("");
     setNotice("");
@@ -67,7 +84,7 @@ function AISettingsForm({ onClose }: { onClose(): void }) {
         baseURL: baseURL.trim(),
         apiKey: apiKey || undefined,
       });
-      setHasKey(hasKey || !!apiKey);
+      setStored({ provider, baseURL: baseURL.trim() });
       setApiKey("");
       setNotice("已保存，可在终端工具栏打开命令助手。");
     } catch (e) {
@@ -143,7 +160,11 @@ function AISettingsForm({ onClose }: { onClose(): void }) {
             <select
               className="form-field"
               value={provider}
-              onChange={(e) => setProvider(e.target.value)}
+              onChange={(e) => {
+                setProvider(e.target.value);
+                setApiKey("");
+                setBaseURL("");
+              }}
             >
               <option value="openai">
                 OpenAI 兼容（OpenAI / OpenRouter / DeepSeek）
@@ -167,13 +188,22 @@ function AISettingsForm({ onClose }: { onClose(): void }) {
               className="form-field"
               value={baseURL}
               type="url"
-              onChange={(e) => setBaseURL(e.target.value)}
+              onChange={(e) => {
+                setBaseURL(e.target.value);
+                setApiKey("");
+              }}
               placeholder="留空使用默认地址"
             />
           </label>
+          {destinationChanged && (
+            <p className="text-xs leading-5 text-amber-300">
+              模型服务或地址已更改，请核对地址并重新填写 API
+              Key。原密钥不会用于新地址。
+            </p>
+          )}
           <label className="block">
             <span className="form-label">
-              API Key{hasKey ? "（已设置，留空保持不变）" : ""}
+              API Key{keepKey ? "（已设置，留空保持不变）" : ""}
             </span>
             <input
               className="form-field"
@@ -181,7 +211,8 @@ function AISettingsForm({ onClose }: { onClose(): void }) {
               value={apiKey}
               autoComplete="new-password"
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder={hasKey ? "已保存在凭据库" : "输入 API Key"}
+              required={!keepKey}
+              placeholder={keepKey ? "已保存在凭据库" : "输入 API Key"}
             />
           </label>
           <p className="text-xs leading-5 text-slate-400">

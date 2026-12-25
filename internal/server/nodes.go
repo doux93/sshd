@@ -62,7 +62,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	node.Config.HasPassword = req.Password != nil && *req.Password != ""
 	node.Config.HasPassphrase = req.Passphrase != nil && *req.Passphrase != ""
-	if err := node.Config.ValidateProxy(); err != nil {
+	if err := req.validateSettings(nil); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -115,7 +115,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		existing.Config.HasPassphrase = *req.Passphrase != ""
 	}
 
-	if err := existing.Config.ValidateProxy(); err != nil {
+	if err := req.validateSettings(&before.Config); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
