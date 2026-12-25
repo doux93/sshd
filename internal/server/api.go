@@ -79,6 +79,10 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := validateMonitor(req.Monitor, nil); err != nil {
+		writeError(w, 400, err)
+		return
+	}
 	client, err := s.connect.DialQuick(r.Context(), connect.QuickSpec{
 		Host:     req.Host,
 		Port:     req.Port,

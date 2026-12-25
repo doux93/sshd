@@ -51,6 +51,8 @@ export function NodeDialog() {
     [password, setPassword] = useState(""),
     [keyPath, setKeyPath] = useState(""),
     [passphrase, setPassphrase] = useState("");
+  const [clearPassword, setClearPassword] = useState(false);
+  const [clearPassphrase, setClearPassphrase] = useState(false);
   const [persistentTerminal, setPersistentTerminal] = useState(false);
   const [jumpNodeId, setJumpNodeId] = useState(""),
     [proxy, setProxy] = useState(""),
@@ -60,7 +62,9 @@ export function NodeDialog() {
   const [policy, setPolicy] = useState<"readonly" | "confirm" | "trusted">(
       "readonly",
     ),
-    [rules, setRules] = useState<AlertRule[]>([]),
+    [rules, setRules] = useState<
+      (Omit<AlertRule, "threshold"> & { threshold: number | string })[]
+    >([]),
     [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState<"save" | "test" | null>(null),
     [error, setError] = useState(""),
@@ -78,6 +82,8 @@ export function NodeDialog() {
     setUser(c?.user ?? "");
     setAuthType(c?.authType ?? "password");
     setPassword("");
+    setClearPassword(false);
+    setClearPassphrase(false);
     setPassphrase("");
     setKeyPath(template ? "" : (c?.keyPath ?? ""));
     setJumpNodeId(c?.jumpNodeId ?? "");
@@ -85,7 +91,7 @@ export function NodeDialog() {
     setProxyEnabled(!!c?.proxy);
     setPersistentTerminal(c?.persistentTerminal ?? false);
     setMonitor(c?.monitor?.enabled ?? false);
-    setInterval(String(c?.monitor?.interval ?? 5));
+    setInterval(String(c?.monitor?.interval || 5));
     setPolicy(template ? "readonly" : (c?.aiPolicy ?? "readonly"));
     setRules(c?.alerts ?? []);
     setAdvanced(!!(c?.proxy && c.jumpNodeId));
@@ -109,8 +115,59 @@ export function NodeDialog() {
       : proxyEnabled
         ? "经 SOCKS5 代理"
         : "直接连接";
-  function validateRoute() {
-    if (isFolder || !proxyEnabled) return true;
+  const saved = existing?.config;
+  const changedLogin =
+    !!saved?.hasPassword &&
+    (saved.host !== host.trim() ||
+      (saved.port || 22) !== Number(port) ||
+      saved.user !== user.trim());
+  const changedKey =
+    !!saved?.hasPassphrase &&
+    (saved.keyPath || "") !== (authType === "key" ? keyPath.trim() : "");
+  const validInterval =
+    Number.isInteger(Number(interval)) &&
+    Number(interval) >= 2 &&
+    Number(interval) <= 3600;
+  const validThresholds = rules.every(
+    (r) =>
+      r.threshold !== "" &&
+      Number.isFinite(Number(r.threshold)) &&
+      Number(r.threshold) >= 0 &&
+      (r.metric === "load1" || Number(r.threshold) <= 100),
+  );
+  function validSettings() {
+    if (isFolder) return true;
+    if (
+      !host.trim() ||
+      !user.trim() ||
+      (authType === "key" && !keyPath.trim())
+    ) {
+      setError("请填写主机地址、登录用户和当前认证方式所需的私钥路径。");
+      return false;
+    }
+    if (
+      changedLogin &&
+      !clearPassword &&
+      (authType !== "password" || !password)
+    ) {
+      setError("登录目标已更改，请重新填写密码或勾选清除已保存的密码。");
+      return false;
+    }
+    if (changedKey && !clearPassphrase && (authType !== "key" || !passphrase)) {
+      setError("私钥路径已更改，请重新填写口令或勾选清除已保存的私钥口令。");
+      return false;
+    }
+    if (monitor && !validInterval) {
+      setAdvanced(true);
+      setError("监控采集间隔应为 2 到 3600 秒的整数。");
+      return false;
+    }
+    if (monitor && !validThresholds) {
+      setAdvanced(true);
+      setError("请检查告警阈值。百分比应在 0 到 100 之间，负载不能为负数。");
+      return false;
+    }
+    if (!proxyEnabled) return true;
     if (!conflict && validProxy(address)) return true;
     setAdvanced(true);
     setError(
@@ -141,17 +198,28 @@ export function NodeDialog() {
               !proxyEnabled && validProxy(address) ? address : undefined,
             aiPolicy: policy,
             persistentTerminal,
-            monitor: { enabled: monitor, interval: Number(interval) },
-            alerts: rules,
+            monitor: {
+              enabled: monitor,
+              interval: validInterval
+                ? Number(interval)
+                : saved?.monitor?.interval || 5,
+            },
+            alerts: validThresholds
+              ? rules.map((r) => ({ ...r, threshold: Number(r.threshold) }))
+              : saved?.alerts,
           },
     };
-    if (authType === "password" && password !== "") req.password = password;
-    if (authType === "key" && passphrase !== "") req.passphrase = passphrase;
+    if (clearPassword) req.password = "";
+    else if (authType === "password" && password !== "")
+      req.password = password;
+    if (clearPassphrase) req.passphrase = "";
+    else if (authType === "key" && passphrase !== "")
+      req.passphrase = passphrase;
     return req;
   }
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (!validateRoute()) return;
+    if (!validSettings()) return;
     const connectAfter =
       (e.nativeEvent as SubmitEvent | undefined)?.submitter?.getAttribute(
         "data-connect",
@@ -174,7 +242,7 @@ export function NodeDialog() {
     }
   }
   async function test() {
-    if (!form.current?.reportValidity() || !validateRoute()) return;
+    if (!form.current?.reportValidity() || !validSettings()) return;
     const current = ++generation.current,
       draft = request();
     setResult("");
@@ -277,7 +345,10 @@ export function NodeDialog() {
                     className={input}
                     required
                     value={host}
-                    onChange={(e) => setHost(e.target.value)}
+                    onChange={(e) => {
+                      setHost(e.target.value);
+                      setPassword("");
+                    }}
                     placeholder="IP 或域名"
                   />
                 </Field>
@@ -289,7 +360,10 @@ export function NodeDialog() {
                     min={1}
                     max={65535}
                     value={port}
-                    onChange={(e) => setPort(e.target.value)}
+                    onChange={(e) => {
+                      setPort(e.target.value);
+                      setPassword("");
+                    }}
                   />
                 </Field>
               </div>
@@ -298,7 +372,10 @@ export function NodeDialog() {
                   className={input}
                   required
                   value={user}
-                  onChange={(e) => setUser(e.target.value)}
+                  onChange={(e) => {
+                    setUser(e.target.value);
+                    setPassword("");
+                  }}
                   placeholder="例如：ubuntu"
                   autoComplete="username"
                 />
@@ -319,7 +396,7 @@ export function NodeDialog() {
               {authType === "password" && (
                 <Field
                   label={
-                    existing?.config.hasPassword
+                    saved?.hasPassword && !changedLogin && !clearPassword
                       ? "密码（已保存，留空保持不变）"
                       : "密码"
                   }
@@ -327,6 +404,7 @@ export function NodeDialog() {
                   <input
                     className={input}
                     type="password"
+                    disabled={clearPassword}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     autoComplete="new-password"
@@ -340,7 +418,10 @@ export function NodeDialog() {
                       className={input}
                       required
                       value={keyPath}
-                      onChange={(e) => setKeyPath(e.target.value)}
+                      onChange={(e) => {
+                        setKeyPath(e.target.value);
+                        setPassphrase("");
+                      }}
                       placeholder="例如：/home/user/.ssh/id_ed25519"
                     />
                   </Field>
@@ -351,7 +432,7 @@ export function NodeDialog() {
                   </p>
                   <Field
                     label={
-                      existing?.config.hasPassphrase
+                      saved?.hasPassphrase && !changedKey && !clearPassphrase
                         ? "私钥口令（已保存，留空保持不变）"
                         : "私钥口令（可选）"
                     }
@@ -359,11 +440,39 @@ export function NodeDialog() {
                     <input
                       className={input}
                       type="password"
+                      autoComplete="new-password"
+                      disabled={clearPassphrase}
                       value={passphrase}
                       onChange={(e) => setPassphrase(e.target.value)}
                     />
                   </Field>
                 </>
+              )}
+              {saved?.hasPassword && (
+                <label className="flex items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={clearPassword}
+                    onChange={(e) => {
+                      setClearPassword(e.target.checked);
+                      if (e.target.checked) setPassword("");
+                    }}
+                  />
+                  保存时清除已保存的密码
+                </label>
+              )}
+              {saved?.hasPassphrase && (
+                <label className="flex items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={clearPassphrase}
+                    onChange={(e) => {
+                      setClearPassphrase(e.target.checked);
+                      if (e.target.checked) setPassphrase("");
+                    }}
+                  />
+                  保存时清除已保存的私钥口令
+                </label>
               )}
               {authType === "agent" && (
                 <p className="text-xs text-slate-400">
@@ -462,6 +571,11 @@ export function NodeDialog() {
                     />
                     启用主机监控
                   </label>
+                  {existing && (
+                    <p className="text-xs leading-5 text-slate-400">
+                      监控和告警设置对新连接生效。关闭后保留有效的采集间隔和规则。
+                    </p>
+                  )}
                   {monitor && (
                     <>
                       <Field label="采集间隔（秒）">
@@ -551,6 +665,7 @@ export function NodeDialog() {
                             step="any"
                             required
                             min={0}
+                            max={r.metric === "load1" ? undefined : 100}
                             value={r.threshold}
                             onChange={(e) =>
                               setRules(
@@ -558,7 +673,7 @@ export function NodeDialog() {
                                   j === i
                                     ? {
                                         ...x,
-                                        threshold: Number(e.target.value),
+                                        threshold: e.target.value,
                                       }
                                     : x,
                                 ),
@@ -604,9 +719,6 @@ export function NodeDialog() {
                           </button>
                         </div>
                       ))}
-                      <p className="text-[11px] text-slate-500">
-                        修改监控和规则后，重新连接主机生效。
-                      </p>
                     </>
                   )}
                   <Field label="AI 工具权限">

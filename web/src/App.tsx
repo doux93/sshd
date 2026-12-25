@@ -30,6 +30,7 @@ import { SessionShelf } from "./workspace/SessionShelf";
 import { AlertsPanel } from "./workspace/AlertsPanel";
 import {
   readPreference,
+  onPreferenceFailure,
   writePreference,
   boundedNumber,
 } from "./workspace/preferences";
@@ -105,6 +106,8 @@ function Workbench({
   );
   const deepLinkApplied = useRef(false);
   const refreshGeneration = useRef(0);
+  const [storageWarning, setStorageWarning] = useState(false);
+  useEffect(() => onPreferenceFailure(() => setStorageWarning(true)), []);
   useEffect(() => {
     writePreference("layout.side", side);
     writePreference("layout.files", files);
@@ -489,6 +492,21 @@ function Workbench({
             <TransferPanel onClose={() => setPanel(null)} />
           )}
         </main>
+        {storageWarning && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 border-t border-amber-700 bg-slate-900 px-3 py-1 text-xs text-amber-300"
+          >
+            浏览器未能保存部分设置，刷新后可能丢失。请检查网站存储权限和可用空间。
+            <button
+              className="icon-button"
+              aria-label="关闭存储提示"
+              onClick={() => setStorageWarning(false)}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        )}
         <WorkbenchStatus
           status={status}
           active={active}

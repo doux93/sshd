@@ -41,7 +41,26 @@ func (c *Client) runTmux(ctx context.Context, cmd string) error {
 func (c *Client) checkPersistent(ctx context.Context, prefix string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, stderr, code, err := c.Exec(ctx, "command -v tmux >/dev/null 2>&1 || exit 127; "+prefix+"has-session -t '=terminal'")
+	cmd := "command -v tmux >/dev/null 2>&1 || exit 127; " + prefix + "has-session -t '=terminal'"
+	return checkTmuxTarget(ctx, func() ([]byte, int, error) {
+		_, stderr, code, err := c.Exec(ctx, cmd)
+		return stderr, code, err
+	})
+}
+
+func checkTmuxTarget(ctx context.Context, probe func() ([]byte, int, error)) error {
+	stderr, code, err := probe()
+	// Immediately after the last session exits, tmux can still accept a
+	// connection but have no current target. Recheck the exact session once
+	// within the original deadline. Ambiguity alone never discards a record.
+	if err == nil && code == 1 && strings.TrimSpace(string(stderr)) == "no current target" {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+		stderr, code, err = probe()
+	}
 	if err != nil {
 		return err
 	}

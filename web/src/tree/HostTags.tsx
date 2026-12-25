@@ -95,6 +95,7 @@ export function HostManager({
       if (parent !== "-") {
         await api.moveConnections([...checked], parent);
         onMove(parent);
+        setParent("-");
         await useAppStore.getState().refreshNodes();
       }
       if (apply) {
@@ -103,8 +104,14 @@ export function HostManager({
           if (name.trim()) next[id] = { text: name.trim(), color };
           else delete next[id];
         }
+        if (!writePreference("hostTags", next)) {
+          setError(
+            (parent !== "-" ? "分组已更新。" : "") +
+              "标签未保存，请检查浏览器存储权限和可用空间后重试。",
+          );
+          return;
+        }
         tags = next;
-        writePreference("hostTags", next);
         for (const fn of listeners) fn();
       }
       onClose();

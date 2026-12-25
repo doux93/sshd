@@ -33,7 +33,17 @@ type Client struct {
 }
 
 func New() *Client {
-	return &Client{HTTP: &http.Client{Timeout: 60 * time.Second}}
+	return &Client{HTTP: &http.Client{
+		Timeout: 60 * time.Second,
+		// Keep credentials and terminal context on the configured origin.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			origin := via[0].URL
+			if req.URL.Scheme != origin.Scheme || !strings.EqualFold(req.URL.Host, origin.Host) || req.URL.User != nil || len(via) >= 10 {
+				return fmt.Errorf("模型服务重定向已停止，请核对服务地址")
+			}
+			return nil
+		},
+	}}
 }
 
 // Complete sends one turn and returns the assistant text. provider is
@@ -47,7 +57,7 @@ func (c *Client) Complete(ctx context.Context, cfg Config, apiKey string, req Co
 		return "", fmt.Errorf("llm: model not set")
 	}
 	if c.HTTP == nil {
-		c.HTTP = &http.Client{Timeout: 60 * time.Second}
+		return New().Complete(ctx, cfg, apiKey, req)
 	}
 	switch strings.ToLower(cfg.Provider) {
 	case "openai", "openai-compatible", "":
