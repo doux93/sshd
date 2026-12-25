@@ -124,6 +124,7 @@ export interface ConnConfig {
   hasPassphrase?: boolean;
   aiPolicy?: "readonly" | "confirm" | "trusted";
   proxy?: string;
+  savedProxy?: string;
   monitor?: MonitorConfig;
   alerts?: AlertRule[];
 }

@@ -24,6 +24,19 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
     </label>
   );
 }
+function validProxy(value: string) {
+  const match = /^(?:\[[\da-f:.]+\]|[^\s:/\\@?#\[\]]+):(\d+)$/i.exec(value);
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535) return false;
+  if (value.startsWith("[")) {
+    try {
+      new URL("http://" + value);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function NodeDialog() {
   const { editingNode, setEditingNode, refreshNodes, nodes, setHostKeyPrompt } =
       useAppStore(),
@@ -41,6 +54,7 @@ export function NodeDialog() {
   const [persistentTerminal, setPersistentTerminal] = useState(false);
   const [jumpNodeId, setJumpNodeId] = useState(""),
     [proxy, setProxy] = useState(""),
+    [proxyEnabled, setProxyEnabled] = useState(false),
     [monitor, setMonitor] = useState(false),
     [interval, setInterval] = useState("5");
   const [policy, setPolicy] = useState<"readonly" | "confirm" | "trusted">(
@@ -67,13 +81,14 @@ export function NodeDialog() {
     setPassphrase("");
     setKeyPath(template ? "" : (c?.keyPath ?? ""));
     setJumpNodeId(c?.jumpNodeId ?? "");
-    setProxy(c?.proxy ?? "");
+    setProxy(c?.proxy || c?.savedProxy || "");
+    setProxyEnabled(!!c?.proxy);
     setPersistentTerminal(c?.persistentTerminal ?? false);
     setMonitor(c?.monitor?.enabled ?? false);
     setInterval(String(c?.monitor?.interval ?? 5));
     setPolicy(template ? "readonly" : (c?.aiPolicy ?? "readonly"));
     setRules(c?.alerts ?? []);
-    setAdvanced(false);
+    setAdvanced(!!(c?.proxy && c.jumpNodeId));
     setError("");
     setResult("");
     setBusy(null);
@@ -84,6 +99,26 @@ export function NodeDialog() {
     generation.current++;
     setHostKeyPrompt(null);
     setEditingNode(null);
+  }
+  const address = proxy.trim();
+  const conflict = proxyEnabled && !!jumpNodeId;
+  const route = conflict
+    ? "代理与跳板机冲突"
+    : jumpNodeId
+      ? "经跳板机"
+      : proxyEnabled
+        ? "经 SOCKS5 代理"
+        : "直接连接";
+  function validateRoute() {
+    if (isFolder || !proxyEnabled) return true;
+    if (!conflict && validProxy(address)) return true;
+    setAdvanced(true);
+    setError(
+      conflict
+        ? "请关闭此主机的 SOCKS5 代理，或取消跳板机选择。"
+        : "请填写 SOCKS5 代理地址和端口（1–65535），例如 127.0.0.1:1080。请勿填写协议、账号或密码。",
+    );
+    return false;
   }
   function request(): NodeRequest {
     const req: NodeRequest = {
@@ -101,7 +136,9 @@ export function NodeDialog() {
             authType,
             keyPath: authType === "key" ? keyPath.trim() : "",
             jumpNodeId,
-            proxy: proxy.trim() || undefined,
+            proxy: proxyEnabled ? address : undefined,
+            savedProxy:
+              !proxyEnabled && validProxy(address) ? address : undefined,
             aiPolicy: policy,
             persistentTerminal,
             monitor: { enabled: monitor, interval: Number(interval) },
@@ -114,6 +151,7 @@ export function NodeDialog() {
   }
   async function save(e: FormEvent) {
     e.preventDefault();
+    if (!validateRoute()) return;
     const connectAfter =
       (e.nativeEvent as SubmitEvent | undefined)?.submitter?.getAttribute(
         "data-connect",
@@ -136,7 +174,7 @@ export function NodeDialog() {
     }
   }
   async function test() {
-    if (!form.current?.reportValidity()) return;
+    if (!form.current?.reportValidity() || !validateRoute()) return;
     const current = ++generation.current,
       draft = request();
     setResult("");
@@ -153,7 +191,7 @@ export function NodeDialog() {
         if (current !== generation.current) return;
         setHostKeyPrompt(null);
         setResult(
-          `认证成功 · ${r.target} · ${r.elapsedMs} ms。测试连接已关闭，未创建会话或保存配置。` +
+          `认证成功 · ${route} · ${r.target} · ${r.elapsedMs} ms。测试连接已关闭，未创建会话或保存配置。` +
             (r.hops && r.hops.length > 1
               ? "\n" +
                 r.hops.map((h) => `${h.name} (${h.elapsedMs} ms)`).join(" → ")
@@ -191,6 +229,7 @@ export function NodeDialog() {
         onSubmit={save}
         onChange={() => {
           generation.current++;
+          setError("");
           setResult("");
           setHostKeyPrompt(null);
         }}
@@ -337,7 +376,10 @@ export function NodeDialog() {
                 aria-expanded={advanced}
                 onClick={() => setAdvanced(!advanced)}
               >
-                高级设置<span>{advanced ? "收起" : "展开"}</span>
+                高级设置
+                <span className="text-xs text-slate-400">
+                  {route} · {advanced ? "收起" : "展开"}
+                </span>
               </button>
               {advanced && (
                 <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/40 p-4">
@@ -357,10 +399,11 @@ export function NodeDialog() {
                   <Field label="跳板机">
                     <select
                       className={input}
+                      disabled={proxyEnabled && !conflict}
                       value={jumpNodeId}
                       onChange={(e) => setJumpNodeId(e.target.value)}
                     >
-                      <option value="">直接连接</option>
+                      <option value="">不使用跳板机</option>
                       {nodes
                         .filter(
                           (n) =>
@@ -373,14 +416,44 @@ export function NodeDialog() {
                         ))}
                     </select>
                   </Field>
-                  <Field label="SOCKS5 代理（相对于服务运行机器）">
-                    <input
-                      className={input}
-                      value={proxy}
-                      onChange={(e) => setProxy(e.target.value)}
-                      placeholder="例如：127.0.0.1:1080"
-                    />
-                  </Field>
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={proxyEnabled}
+                        disabled={!!jumpNodeId && !proxyEnabled}
+                        aria-describedby="proxy-help"
+                        onChange={(e) => setProxyEnabled(e.target.checked)}
+                      />
+                      使用 SOCKS5 代理
+                    </label>
+                    {proxyEnabled && (
+                      <Field label="代理地址">
+                        <input
+                          className={input}
+                          value={proxy}
+                          aria-describedby="proxy-help"
+                          autoComplete="off"
+                          spellCheck={false}
+                          onChange={(e) => setProxy(e.target.value)}
+                          placeholder="127.0.0.1:1080"
+                        />
+                      </Field>
+                    )}
+                    <p
+                      id="proxy-help"
+                      className={`text-xs leading-5 ${conflict ? "text-amber-300" : "text-slate-400"}`}
+                    >
+                      {conflict
+                        ? "同一主机只能选择一种连接方式，请取消其中一项。"
+                        : jumpNodeId
+                          ? "如需同时使用代理，请在最先连接的跳板机上启用 SOCKS5。"
+                          : proxyEnabled
+                            ? "仅支持免认证 SOCKS5。地址相对于运行 sshx 的机器。切换到跳板机前请先关闭此项。"
+                            : "当前直连目标。关闭代理后会保留有效地址。"}
+                      {existing && " 已连接的会话不会切换线路。"}
+                    </p>
+                  </div>
                   <label className="flex gap-2 text-sm">
                     <input
                       type="checkbox"

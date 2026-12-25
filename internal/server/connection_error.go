@@ -6,12 +6,16 @@ import (
 	"os"
 	"strings"
 	"syscall"
+
+	"sshx/internal/sshclient"
 )
 
 func dialErrorHint(err error) (string, string) {
 	var dns *net.DNSError
 	var network net.Error
 	switch {
+	case errors.Is(err, sshclient.ErrSOCKS5):
+		return "proxy", "SOCKS5 代理连接失败，请检查代理地址、端口、目标可达性及是否允许免认证连接。"
 	case errors.As(err, &dns):
 		return "dns", "无法解析主机地址，请检查域名、DNS 或 VPN 连接。"
 	case errors.As(err, &network) && network.Timeout():
