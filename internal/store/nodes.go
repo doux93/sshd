@@ -7,7 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // ConnConfig is the connection-node payload. Secrets are NOT here — only
@@ -30,10 +35,45 @@ type ConnConfig struct {
 	// Proxy is an optional SOCKS5 proxy address ("host:port") for tunneling
 	// the SSH connection through a local proxy (Shadowsocks/V2Ray).
 	Proxy string `json:"proxy,omitempty"`
+	// Keep a disabled address separate so older clients also dial directly.
+	SavedProxy string `json:"savedProxy,omitempty"`
 	// Monitor enables agentless metric collection on this host.
 	Monitor *MonitorConfig `json:"monitor,omitempty"`
 	// Alerts are the alert rules evaluated against collected metrics.
 	Alerts []AlertRule `json:"alerts,omitempty"`
+}
+
+// ValidateProxy checks saved drafts as well as the live route. Never echo a
+// rejected value: a pasted URL may contain credentials.
+func (c ConnConfig) ValidateProxy() error {
+	if c.Proxy != "" && c.JumpNodeID != "" {
+		return errors.New("同一主机不能同时使用跳板机和 SOCKS5 代理。请在最先连接的跳板机上配置代理。")
+	}
+	if c.Proxy != "" && c.SavedProxy != "" {
+		return errors.New("请只保留一个 SOCKS5 代理地址。")
+	}
+	addr := c.Proxy
+	if addr == "" {
+		addr = c.SavedProxy
+	}
+	if addr == "" {
+		return nil
+	}
+	invalid := errors.New("SOCKS5 代理地址应为 主机:端口，例如 127.0.0.1:1080。请勿填写协议、账号或密码。")
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.ContainsAny(host, `/\@?#`) ||
+		strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return invalid
+	}
+	if strings.HasPrefix(addr, "[") {
+		if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() {
+			return invalid
+		}
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return invalid
+	}
+	return nil
 }
 
 // MonitorConfig controls the agentless collector for a connection node.
@@ -78,6 +118,9 @@ func Route(node *Node, lookup func(string) (*Node, error)) ([]*Node, error) {
 		}
 		if len(route) >= maxNodes {
 			return nil, fmt.Errorf("跳板路径过长（含目标最多 %d 台）", maxNodes)
+		}
+		if err := node.Config.ValidateProxy(); err != nil {
+			return nil, fmt.Errorf("%q 的代理设置无效：%w", node.Name, err)
 		}
 		route = append(route, node)
 		seen[node.ID] = true

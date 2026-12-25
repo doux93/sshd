@@ -51,7 +51,7 @@ func (s *Server) recoveryNode(rec *store.Recovery) (*store.Node, error) {
 		return nil, err
 	}
 	if key != rec.RouteKey {
-		return nil, errors.New("主机地址、用户或跳板路径已变化，不能接入原终端。请恢复原配置，或仅忘记恢复记录后新建连接")
+		return nil, errors.New("主机地址、用户、代理或跳板路径已变化，不能接入原终端。请恢复原配置，或仅忘记恢复记录后新建连接")
 	}
 	return node, nil
 }

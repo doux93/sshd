@@ -239,6 +239,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		var netConn net.Conn
 		if cfg.Proxy != "" {
 			netConn, err = socksDial(ctx, cfg.Proxy, cfg.addr())
+			if err != nil {
+				err = fmt.Errorf("%w: %w", ErrSOCKS5, err)
+			}
 		} else {
 			dialer := net.Dialer{Timeout: sshCfg.Timeout}
 			netConn, err = dialer.DialContext(ctx, "tcp", cfg.addr())

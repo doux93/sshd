@@ -3,12 +3,15 @@ package sshclient
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
 	"time"
 )
+
+var ErrSOCKS5 = errors.New("SOCKS5 代理连接失败")
 
 // socksDial connects to addr through a SOCKS5 proxy at proxyAddr.
 // proxyAddr is "host:port". No authentication is supported (the common
@@ -47,7 +50,11 @@ func socksDial(ctx context.Context, proxyAddr, targetAddr string) (net.Conn, err
 		conn.Close()
 		return nil, fmt.Errorf("socks5 bad target %s: %w", targetAddr, err)
 	}
-	port, _ := strconv.Atoi(portStr)
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || port == 0 || len(host) == 0 || len(host) > 255 {
+		conn.Close()
+		return nil, errors.New("SOCKS5 目标地址或端口无效")
+	}
 
 	req := []byte{0x05, 0x01, 0x00}
 	if ip := net.ParseIP(host); ip != nil {
@@ -77,6 +84,10 @@ func socksDial(ctx context.Context, proxyAddr, targetAddr string) (net.Conn, err
 	if _, err := io.ReadFull(conn, header); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("socks5 connect response: %w", err)
+	}
+	if header[0] != 5 || header[2] != 0 {
+		conn.Close()
+		return nil, errors.New("无效的 SOCKS5 响应")
 	}
 	if header[1] != 0x00 {
 		conn.Close()

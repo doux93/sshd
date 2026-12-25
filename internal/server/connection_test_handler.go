@@ -25,6 +25,10 @@ func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, errors.New("host, user and port (1-65535) are required"))
 		return
 	}
+	if err := req.Config.ValidateProxy(); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	node := &store.Node{ID: req.NodeID, Name: req.Name, Kind: "connection", Config: req.Config}
 	node.Config.HasPassword = false
 	node.Config.HasPassphrase = false

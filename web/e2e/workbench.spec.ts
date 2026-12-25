@@ -680,7 +680,7 @@ test("recovery UI guards endpoint changes and separates terminate from forgettin
   await expect(card).toBeInViewport();
   await card.getByRole("button", { name: "恢复终端", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText(
-    "主机地址、用户或跳板路径已变化",
+    "主机地址、用户、代理或跳板路径已变化",
   );
   await page.getByRole("button", { name: "关闭错误提示" }).click();
   let terminationRequests = 0;

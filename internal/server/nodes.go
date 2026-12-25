@@ -62,6 +62,10 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	node.Config.HasPassword = req.Password != nil && *req.Password != ""
 	node.Config.HasPassphrase = req.Passphrase != nil && *req.Passphrase != ""
+	if err := node.Config.ValidateProxy(); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	if node.Config.JumpNodeID != "" {
 		if _, err := store.Route(node, s.store.GetNode); err != nil {
 			writeError(w, 400, err)
@@ -111,6 +115,10 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		existing.Config.HasPassphrase = *req.Passphrase != ""
 	}
 
+	if err := existing.Config.ValidateProxy(); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	if existing.Config.JumpNodeID != "" {
 		if _, err := store.Route(existing, s.store.GetNode); err != nil {
 			writeError(w, 400, err)
