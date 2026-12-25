@@ -38,8 +38,12 @@ export function CommandLibrary({ onClose }: { onClose(): void }) {
     [editing, setEditing] = useState<string | null>(null),
     [notice, setNotice] = useState("");
   function save(next: SavedCommand[]) {
-    writePreference("commands", next);
+    if (!writePreference("commands", next)) {
+      setNotice("更改未保存，请检查浏览器存储权限和可用空间后重试。");
+      return false;
+    }
     setCommands(next);
+    return true;
   }
   return (
     <Modal label="常用命令" className="max-w-2xl" onClose={onClose}>
@@ -80,11 +84,14 @@ export function CommandLibrary({ onClose }: { onClose(): void }) {
             name: name.trim(),
             command: command.trim(),
           };
-          save(
-            editing
-              ? commands.map((c) => (c.id === editing ? row : c))
-              : [...commands, row],
-          );
+          if (
+            !save(
+              editing
+                ? commands.map((c) => (c.id === editing ? row : c))
+                : [...commands, row],
+            )
+          )
+            return;
           setEditing(null);
           setName("");
           setCommand("");
@@ -181,8 +188,10 @@ export function CommandLibrary({ onClose }: { onClose(): void }) {
                 className="icon-button"
                 aria-label={`删除命令 ${c.name}`}
                 onClick={() => {
-                  if (window.confirm(`删除收藏「${c.name}」？`))
-                    save(commands.filter((x) => x.id !== c.id));
+                  if (!window.confirm(`删除收藏「${c.name}」？`)) return;
+                  if (!save(commands.filter((x) => x.id !== c.id))) return;
+                  if (editing === c.id) setEditing(null);
+                  setNotice("已删除");
                 }}
               >
                 <Icon name="trash" size={15} />

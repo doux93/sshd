@@ -213,3 +213,66 @@ test("browser preferences survive reload independently of unsaved model edits", 
   await expect(model).toBeEnabled();
   await expect(model).toHaveValue(previous);
 });
+
+test("blocked browser storage does not prevent startup or pretend to save commands and tags", async ({
+  page,
+  app,
+  context,
+}) => {
+  await createHost(context.request, app, "标签存储");
+  await page.addInitScript(() => {
+    let blocked = true;
+    window.addEventListener("test-storage-toggle", () => {
+      blocked = !blocked;
+    });
+    for (const key of ["localStorage", "sessionStorage"] as const) {
+      const original = window[key];
+      Object.defineProperty(window, key, {
+        get() {
+          if (!blocked) return original;
+          throw new DOMException("Unavailable", "SecurityError");
+        },
+      });
+    }
+  });
+  const toggle = () =>
+    page.evaluate(() => window.dispatchEvent(new Event("test-storage-toggle")));
+  await page.goto(app.url);
+  await expect(page.getByText(/浏览器未能保存部分设置/)).toBeVisible();
+  await page.getByLabel("工作台诊断与显示设置").click();
+  await expect(page.getByTitle("还原默认字号")).toHaveText("15 px");
+  await page.getByLabel("放大字号").click();
+  await expect(page.getByTitle("还原默认字号")).toHaveText("16 px");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "常用命令", exact: true }).click();
+  const commands = page.getByRole("dialog", { name: "常用命令" });
+  await commands.getByLabel("命令名称").fill("磁盘");
+  await commands.getByLabel("命令内容").fill("df -h");
+  await commands.getByRole("button", { name: "收藏命令" }).click();
+  await expect(commands.getByRole("status")).toContainText("未保存");
+  await expect(commands.getByLabel("命令内容")).toHaveValue("df -h");
+  await toggle();
+  await commands.getByRole("button", { name: "收藏命令" }).click();
+  await expect(commands.getByRole("status")).toHaveText("已保存");
+  await expect(commands.getByRole("article")).toHaveCount(1);
+  await toggle();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("标签存储 操作").click();
+  await page.getByRole("menuitem", { name: "标签与分组" }).click();
+  const tags = page.getByRole("dialog", { name: "整理主机" });
+  await tags.getByRole("button", { name: "生产", exact: true }).click();
+  await tags.getByRole("button", { name: "应用更改" }).click();
+  await expect(tags.getByRole("alert")).toContainText("标签未保存");
+  await expect(tags.getByLabel("标签名称")).toHaveValue("生产");
+  await toggle();
+  await tags.getByRole("button", { name: "应用更改" }).click();
+  await expect(tags).toBeHidden();
+  expect(
+    await page.evaluate(
+      () => JSON.parse(localStorage.getItem("sshx.commands") ?? "[]").length,
+    ),
+  ).toBe(1);
+  expect(
+    await page.evaluate(() => localStorage.getItem("sshx.hostTags")),
+  ).toContain("生产");
+});

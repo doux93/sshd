@@ -7,11 +7,20 @@ export function readPreference<T>(key: string, fallback: T): T {
     return fallback;
   }
 }
-export function writePreference(key: string, value: unknown): void {
+const writeFailures = new Set<() => void>();
+export function onPreferenceFailure(listener: () => void) {
+  writeFailures.add(listener);
+  return () => {
+    writeFailures.delete(listener);
+  };
+}
+export function writePreference(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(`sshx.${key}`, JSON.stringify(value));
+    return true;
   } catch {
-    /* optional preference */
+    for (const notify of writeFailures) notify();
+    return false;
   }
 }
 export function stringList(value: unknown): string[] {

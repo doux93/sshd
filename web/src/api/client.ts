@@ -1,6 +1,7 @@
 // REST client. Runtime auth mode is fetched once before mounting the app.
 
 const TOKEN_KEY = "sshx.token";
+let pageToken = "";
 
 let mode: "local" | "remote" | null = null;
 export function getMode(): "local" | "remote" | null {
@@ -22,7 +23,14 @@ export async function initAuth(): Promise<void> {
   if (status.mode !== "local" && status.mode !== "remote")
     throw new Error("服务返回了无效的运行模式");
   mode = status.mode;
-  if (mode === "remote") sessionStorage.removeItem(TOKEN_KEY);
+  if (mode === "remote") {
+    pageToken = "";
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      // Remote authentication only needs the HttpOnly session cookie.
+    }
+  }
   initToken();
   if (
     mode === "remote" &&
@@ -44,7 +52,13 @@ export function initToken(): void {
   const url = new URL(window.location.href);
   const token = url.searchParams.get("token");
   if (token) {
-    sessionStorage.setItem(TOKEN_KEY, token);
+    try {
+      sessionStorage.setItem(TOKEN_KEY, token);
+      pageToken = "";
+    } catch {
+      // Keep the launch token in memory only when tab storage is blocked.
+      pageToken = token;
+    }
     url.searchParams.delete("token");
     window.history.replaceState({}, "", url.toString());
   }
@@ -54,7 +68,12 @@ export function getToken(): string {
   if (isRemote()) {
     return "";
   }
-  return sessionStorage.getItem(TOKEN_KEY) ?? "";
+  if (pageToken) return pageToken;
+  try {
+    return sessionStorage.getItem(TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
 }
 
 export interface RecoveryInfo {

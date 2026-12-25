@@ -4,14 +4,21 @@
 // Kept out of the zustand store on purpose: this is a device preference, not
 // session state, and it must survive a reload without a round-trip.
 
-const KEY = "sshx.terminal.fontSize";
+import { readPreference, writePreference } from "../workspace/preferences";
+
+const KEY = "terminal.fontSize";
 const MIN = 8;
 const MAX = 32;
 export const DEFAULT_FONT_SIZE = 15;
 
 function load(): number {
-  const raw = Number(localStorage.getItem(KEY));
-  return Number.isFinite(raw) && raw >= MIN && raw <= MAX ? raw : DEFAULT_FONT_SIZE;
+  const raw = readPreference<unknown>(KEY, DEFAULT_FONT_SIZE);
+  return typeof raw === "number" &&
+    Number.isInteger(raw) &&
+    raw >= MIN &&
+    raw <= MAX
+    ? raw
+    : DEFAULT_FONT_SIZE;
 }
 
 let current = load();
@@ -25,11 +32,7 @@ export function setFontSize(size: number): void {
   const next = Math.min(MAX, Math.max(MIN, Math.round(size)));
   if (next === current) return;
   current = next;
-  try {
-    localStorage.setItem(KEY, String(next));
-  } catch {
-    // Private mode / storage disabled: keep it for this session only.
-  }
+  writePreference(KEY, next);
   for (const l of listeners) l(next);
 }
 

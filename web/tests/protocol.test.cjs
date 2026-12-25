@@ -226,3 +226,31 @@ test("paste size reserves both bracketed paste markers and counts UTF-8 bytes", 
   assert.equal(pasteTooLarge(boundary + "a"), true);
   assert.equal(pasteTooLarge("😀".repeat(Math.ceil(limit / 4))), true);
 });
+
+test("blocked session storage keeps a local launch token off the URL and out of remote mode", async () => {
+  const b = browser();
+  const api = b.load("src/api/client.ts");
+  const { window } = b.context;
+  window.location.href = "https://console.example/?token=launch-only";
+  let cleaned;
+  window.history.replaceState = (_, __, url) => {
+    cleaned = url;
+  };
+  Object.defineProperty(b.context, "sessionStorage", {
+    get() {
+      throw Error("disabled");
+    },
+  });
+  const remote = b.context.fetch;
+  b.context.fetch = async () => ({
+    ok: true,
+    json: async () => ({ mode: "local" }),
+  });
+  await api.initAuth();
+  assert.equal(api.getToken(), "launch-only");
+  assert.equal(cleaned, "https://console.example/");
+  assert.equal(b.storage.size, 0);
+  b.context.fetch = remote;
+  await api.initAuth();
+  assert.equal(api.getToken(), "");
+});
